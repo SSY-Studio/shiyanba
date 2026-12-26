@@ -77,7 +77,6 @@ export function createTacticsView(root, ctx) {
       const starterIds = starters.map((p) => p.id);
       const updated = await api.updateLineup(starterIds);
       if (updated?.starters) applyRosterPayload(updated);
-      ctx.invalidateRoster();
       triggerComicPop('首发阵容已保存!!', anchorRect);
     } catch (err) {
       triggerComicPop(`保存失败: ${err.message}`, anchorRect, 'red');
@@ -97,7 +96,6 @@ export function createTacticsView(root, ctx) {
       if (updated?.tactics) {
         tactics = { ...tactics, ...updated.tactics };
       }
-      ctx.invalidateRoster();
       if (!silent) triggerComicPop('战术体系已同步至 SQLite!!', anchorRect);
     } catch (err) {
       triggerComicPop(`同步失败: ${err.message}`, anchorRect, 'red');
@@ -445,9 +443,10 @@ export function createTacticsView(root, ctx) {
 
   async function mount() {
     try {
-      const data = await ctx.getRosterData(true);
-      applyRosterPayload(data);
-      render();
+      await ctx.watch(['roster'], (data) => {
+        applyRosterPayload(data);
+        render();
+      });
     } catch (err) {
       root.innerHTML = `<div class="ink-dock comic-status-card"><h2 class="display" style="color:var(--accent);">加载阵容失败</h2><p>${escapeHtml(err.message)}</p></div>`;
     }

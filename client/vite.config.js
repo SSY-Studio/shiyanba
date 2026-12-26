@@ -30,11 +30,32 @@ export default defineConfig({
       },
     },
   },
-  esbuild: false,
   build: {
     outDir: path.resolve(__dirname, 'dist'),
     emptyOutDir: true,
     sourcemap: false,
-    minify: false,
+    target: 'es2020',
+    minify: 'esbuild',
+    cssMinify: 'esbuild',
+    cssCodeSplit: true,
+    rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          const file = id.replaceAll('\\', '/');
+          if (file.includes('/node_modules/three/')) return 'three';
+          if (file.includes('/client/src/campus/')) return 'campus-3d';
+          if (file.endsWith('/views/proDataWidgets.js')) return 'pro-analytics';
+          if (file.endsWith('/views/liveMatchView.js')) return 'view-live';
+          if (file.endsWith('/views/prematchView.js')) return 'view-prematch';
+          if (file.endsWith('/views/analyticsView.js')) return 'view-analytics';
+          if (file.endsWith('/views/tacticsView.js')) return 'view-tactics';
+          if (file.endsWith('/views/cardsView.js')) return 'view-cards';
+          if (file.endsWith('/views/tradeView.js')) return 'view-trade';
+          if (file.endsWith('/views/passView.js')) return 'view-pass';
+          if (file.endsWith('/views/helpers.js')) return 'view-helpers';
+        },
+      },
+    },
   },
 });

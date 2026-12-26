@@ -5,18 +5,47 @@
 import './styles/tokens.css';
 import './styles/components.css';
 import './styles/views.css';
-import './styles/match-hud.css';
 
 import { api } from './api/client.js';
 import { createLobbyView } from './views/lobbyView.js';
-import { createPrematchView } from './views/prematchView.js';
-import { createLiveMatchView } from './views/liveMatchView.js';
-import { createTacticsView } from './views/tacticsView.js';
-import { createCardsView, mountInspectModal } from './views/cardsView.js';
-import { createTradeView } from './views/tradeView.js';
-import { createAnalyticsView } from './views/analyticsView.js';
-import { createPassView } from './views/passView.js';
-import { normalizeTeam, triggerComicCutin, triggerComicPop } from './views/helpers.js';
+import { normalizeTeam, triggerComicCutin, triggerComicPop } from './views/coreHelpers.js';
+
+const loaders = {
+  tactics: () => import('./views/tacticsView.js'),
+  cards: () => import('./views/cardsView.js'),
+  trade: () => import('./views/tradeView.js'),
+  analytics: () => import('./views/analyticsView.js'),
+  pass: () => import('./views/passView.js'),
+  prematch: () => import('./views/prematchView.js'),
+  live: () => import('./views/liveMatchView.js'),
+};
+const modules = new Map();
+function load(id) {
+  if (!modules.has(id)) {
+    modules.set(id, loaders[id]().catch((err) => {
+      modules.delete(id);
+      throw err;
+    }));
+  }
+  return modules.get(id);
+}
+
+function prefetch(id) {
+  if (loaders[id]) load(id).catch(() => {});
+  api.prefetchView(id).catch(() => {});
+}
+
+function warmOnIntent(button, id) {
+  const warm = () => prefetch(id);
+  button?.addEventListener('pointerenter', warm);
+  button?.addEventListener('focus', warm);
+}
+
+// A stationary pointer can keep :hover on a button after a programmatic switch.
+function muteNavHover(btn, muted) {
+  btn.style.setProperty('--accent', muted ? 'var(--paper)' : '');
+  btn.style.setProperty('--ink-row', muted ? 'transparent' : '');
+}
 
 const ROUTE_THEMES = {
   lobby: 'crimson',
@@ -106,12 +135,15 @@ function bootstrap() {
   const liveCtaBtn = document.querySelector('#topbar-live-cta');
   const brandBtn = document.querySelector('#brand-home-btn');
 
-  const inspectModal = mountInspectModal(document.querySelector('#inspect-modal'));
+  let inspectModal;
   const dareModal = mountGlobalDareModal(document.querySelector('#dare-modal'));
 
   let currentView = 'lobby';
   let leagueState = null;
-  let rosterCache = null;
+  let navToken = 0;
+  let activeToken = 0;
+  let loadingView = false;
+  let idleScheduled = false;
 
   function syncTopbar(state) {
     if (!state) return;
@@ -132,21 +164,42 @@ function bootstrap() {
     },
     async refreshLeagueState() {
       const data = await api.getLeagueState();
-      leagueState = data;
-      syncTopbar(data);
+      if (api.getCached(api.urls.league) === data) ctx.setLeagueState(data);
       return data;
     },
-    async getRosterData(force = false) {
-      if (!force && rosterCache) return rosterCache;
-      rosterCache = await api.getRoster();
-      return rosterCache;
+    getRosterData: () => api.getRoster(),
+    warmOnIntent,
+    prefetch,
+    // Keep the visible screen receiving data until the next module is ready.
+    isCurrent({ cancelOnNavigate = false } = {}) {
+      const token = activeToken;
+      return () => activeToken === token && !(cancelOnNavigate && loadingView);
     },
-    invalidateRoster() {
-      rosterCache = null;
+    // Publish grouped inputs as soon as all are present, synchronously on a warm visit.
+    watch(keys, paint) {
+      const current = ctx.isCurrent();
+      const values = new Map();
+      return Promise.all(keys.map((key) => api.swr(api.urls[key], (data) => {
+        if (!current()) return;
+        if (key === 'league') ctx.setLeagueState(data);
+        values.set(key, data);
+        if (values.size === keys.length) paint(...keys.map((k) => values.get(k)));
+      }))).catch((err) => {
+        if (current()) throw err;
+      });
     },
-    inspectPlayer(player) {
-      inspectModal.open(player);
+    async inspectPlayer(player) {
+      const current = ctx.isCurrent({ cancelOnNavigate: true });
+      try {
+        const cards = await load('cards');
+        if (!current()) return;
+        inspectModal ??= cards.mountInspectModal(document.querySelector('#inspect-modal'));
+        inspectModal.open(player);
+      } catch (err) {
+        triggerComicPop(err.message, null, 'red');
+      }
     },
+    closeDareModal: dareModal.close,
     openDareModal(payload, cb) {
       dareModal.open(payload, cb);
     },
@@ -169,32 +222,52 @@ function bootstrap() {
 
   const views = {
     lobby: createLobbyView(document.querySelector('#view-lobby'), ctx),
-    prematch: createPrematchView(document.querySelector('#view-prematch'), ctx),
-    live: createLiveMatchView(document.querySelector('#view-live'), ctx),
-    tactics: createTacticsView(document.querySelector('#view-tactics'), ctx),
-    cards: createCardsView(document.querySelector('#view-cards'), ctx),
-    trade: createTradeView(document.querySelector('#view-trade'), ctx),
-    analytics: createAnalyticsView(document.querySelector('#view-analytics'), ctx),
-    pass: createPassView(document.querySelector('#view-pass'), ctx),
   };
 
-  async function switchView(nextViewId, arg = null) {
-    if (views[currentView] && currentView !== nextViewId) {
-      views[currentView].unmount?.();
+  async function switchView(id, arg = null) {
+    const token = ++navToken;
+    try {
+      if (!views[id]) {
+        loadingView = true;
+        const module = await load(id);
+        if (token !== navToken) return;
+        const name = id === 'live' ? 'LiveMatch' : id[0].toUpperCase() + id.slice(1);
+        views[id] = module['create' + name + 'View'](document.querySelector('#view-' + id), ctx);
+      }
+      loadingView = false;
+      views[currentView]?.unmount?.();
+      activeToken = token;
+      currentView = id;
+      navBtns.forEach((btn) => {
+        const active = btn.dataset.view === id;
+        btn.classList.toggle('active', active);
+        if (!active && btn === document.activeElement) btn.blur();
+        muteNavHover(btn, !active && btn.matches(':hover'));
+      });
+      panels.forEach((p) => p.classList.toggle('active', p.dataset.view === id));
+      document.body.dataset.theme = ROUTE_THEMES[id];
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      await views[id].mount(arg);
+      if (token !== navToken || id !== 'lobby' || idleScheduled) return;
+      idleScheduled = true;
+      const warm = () => ['tactics', 'cards', 'trade', 'analytics', 'pass', 'prematch'].forEach(prefetch);
+      if (window.requestIdleCallback) window.requestIdleCallback(warm, { timeout: 1800 });
+      else setTimeout(warm, 900);
+    } catch (err) {
+      if (token === navToken) {
+        loadingView = false;
+        triggerComicPop('页面加载失败，请重试', null, 'red');
+      }
+      console.error(err);
     }
-    currentView = nextViewId;
-
-    navBtns.forEach((b) => b.classList.toggle('active', b.dataset.view === nextViewId));
-    panels.forEach((p) => p.classList.toggle('active', p.dataset.view === nextViewId));
-    document.body.dataset.theme = ROUTE_THEMES[nextViewId] || 'crimson';
-    window.scrollTo({ top: 0, behavior: 'instant' });
-
-    await views[nextViewId]?.mount(arg);
   }
 
   navBtns.forEach((btn) => {
+    warmOnIntent(btn, btn.dataset.view);
+    btn.addEventListener('pointerleave', () => muteNavHover(btn, false));
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
+  warmOnIntent(liveCtaBtn, 'prematch');
 
   brandBtn?.addEventListener('click', () => switchView('lobby'));
   brandBtn?.addEventListener('keydown', (e) => {
@@ -210,7 +283,7 @@ function bootstrap() {
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      inspectModal.close();
+      inspectModal?.close();
       dareModal.close();
     }
   });

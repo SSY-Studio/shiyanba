@@ -3,6 +3,7 @@
 // Implements comic-poster-ui/references/match-stage-and-hud.md Section 3
 // ============================================================================
 
+import '../styles/match-hud.css';
 import {
   OFFENSIVE_PLAYS,
   DEFENSIVE_SCHEMES,
@@ -11,11 +12,17 @@ import {
   POSITIONS,
 } from '@shared/basketball-constants.js';
 import { MatchRenderer3D } from '../campus/matchRenderer3D.js';
-import { connectMatchSocket } from '../api/client.js';
+import '../styles/pro-analytics.css';
+import {
+  normalizeLiveAnalytics, scoreMetrics, renderEventsHTML, renderGroupedFotMobStatsHTML,
+  renderMomentumHTML, renderRatingsCourtHTML, renderShotsHTML,
+} from './proDataWidgets.js';
+import { api, connectMatchSocket } from '../api/client.js';
 import {
   escapeHtml,
   formatClock,
-  normalizePlayer,
+  normalizeAssetUrl,
+  ratingTierClass,
   PLAY_DIAGRAMS,
   renderHalfCourtSVG,
   triggerComicPop,
@@ -32,7 +39,7 @@ function createOnoBurstSVG(text, isRed = false) {
         points="16,48 3,24 42,27 54,4 88,20 116,2 142,22 184,7 182,32 218,36 196,58 214,82 172,76 154,94 118,78 86,94 64,74 18,86 30,62"
         fill="${fill}" stroke="${stroke}" stroke-width="6" stroke-linejoin="round" />
       <text x="110" y="57" text-anchor="middle" fill="${txtFill}" stroke="${isRed ? stroke : 'none'}" stroke-width="${isRed ? 6 : 0}" paint-order="stroke fill"
-            font-family="Smiley Sans, ZCOOL QingKe HuangYou, Microsoft YaHei UI, sans-serif" font-size="28">${escapeHtml(text)}</text>
+            font-family="Smiley Sans, ZCOOL QingKe HuangYou, Microsoft YaHei UI, sans-serif" font-size="${Math.min(28, 162 / Math.max(1, text.length))}">${escapeHtml(text)}</text>
     </svg>
   `;
 }
@@ -65,12 +72,32 @@ export function createLiveMatchView(root, ctx) {
 
   // UI toggles
   let cleanMode = false;
-  let showMiniStats = true;
+  let drawer = 'compact';
+  let tab = 'momentum';
+  let shotSide = 'all';
+  let eventFilter = 'all';
+  let lastDrawerPaint = -Infinity;
+  let drawerTimer;
+  let lastBody = '';
+  let lastContact = -Infinity;
+  let rectTime = -Infinity;
+  let fpsTime = -Infinity;
+  let frameDuration = 0;
+  let worldTop = 0;
+  let worldHeight = 0;
+  let prevHudState = new WeakMap();
+  const contacts = new Set();
+  const events = [];
+  const pendingCallouts = [];
+  let eventsChanged = false;
+  const shots = new Map();
+  let lastSnapshotShot;
+  const snapById = new Map();
+  const tabs = { momentum: '动量', stats: '统计', events: '事件轴', shots: '热图', ratings: '评分' };
   let formationPadOpen = false;
   let cameraMode = 'broadcast'; // 'broadcast' | 'vertical' | 'hero'
   let plateMode = 'dusk';       // 'day' | 'dusk' | 'night'
   let risograph = true;
-  let simSpeed = 1;
   let selectedBenchId = null;
   let finalReportId = null;
 
@@ -79,10 +106,10 @@ export function createLiveMatchView(root, ctx) {
   let calloutTimer = null;
   let skillCutinTimer = null;
   let activeSpeech = null; // { playerId, text, expiresAt }
-  let nameplatePool = new Map();
+  const nameplatePool = new Map();
   let speechEl = null;
 
-  // Cached DOM references for fast 10Hz / 60fps updates
+  // Cached DOM references for fast 15Hz / 60fps updates
   let dom = {};
 
   function buildShell() {
@@ -135,14 +162,15 @@ export function createLiveMatchView(root, ctx) {
               </div>
             </div>
 
+            <div class="hud-phase hud-hide-in-clean" id="hud-phase"><b id="phase-tag"></b><span id="phase-label"></span></div>
             <div class="hud-pbp-feed hud-hide-in-clean" id="hud-pbp-feed"></div>
           </div>
 
-          <!-- 3.2 Top-Right Minimal Toolbar + 244px Micro-Dotted Live Mini-Stats Drawer -->
+          <!-- 3.2 Top-Right Minimal Toolbar + 260px Micro-Dotted Live Mini-Stats Drawer -->
           <div class="hud-top-right">
             <div class="hud-toolbar" id="hud-toolbar">
               <button class="hud-tool-btn" id="btn-clean-mode" title="纯净画面模式">纯净</button>
-              <button class="hud-tool-btn active" id="btn-ministats" title="开关实时数据简报">简报</button>
+              <button class="hud-tool-btn active" id="btn-ministats" title="展开或收起专业数据中心" aria-controls="hud-ministats" aria-expanded="false">数据中心</button>
               <span class="hud-tool-sep"></span>
               <button class="hud-tool-btn active" data-cam="broadcast">转播</button>
               <button class="hud-tool-btn" data-cam="vertical">底线</button>
@@ -159,21 +187,35 @@ export function createLiveMatchView(root, ctx) {
               <button class="hud-tool-btn" data-speed="4">4×</button>
               <button class="hud-tool-btn" id="btn-sim-end" title="快速模拟至终场">直达终场</button>
               <span class="hud-tool-sep"></span>
-              <button class="hud-tool-btn" id="btn-open-report" title="查看赛后广播战报">完整战报</button>
+              <span class="hud-perf-badge" id="hud-perf-badge">60 FPS · -- DC</span>
               <button class="hud-tool-btn danger" id="btn-exit-live" title="返回主帅大厅">退出</button>
             </div>
 
             <div class="hud-ministats hud-hide-in-clean hud-avoidable" id="hud-ministats">
-              <div class="ms-poss-pill">
-                <div class="ms-poss-a" id="ms-poss-a" style="width:50%;">50%</div>
-                <div class="ms-poss-b" id="ms-poss-b" style="width:50%;">50%</div>
+              <div class="ms-compact">
+                <div class="ms-title"><b>实时简报 <small>LIVE</small></b><button class="hud-tool-btn" id="ms-hide" aria-label="隐藏数据中心">×</button></div>
+                <div class="ms-tug-top"><b id="ms-win-home"></b><span class="ms-tug-lbl">胜率</span><b id="ms-win-away"></b></div>
+                <div class="pro-split with-marker"><i id="ms-win-fill"></i></div>
+                <div class="ms-tug-top ms-xpts"><b id="ms-x-home"></b><span class="ms-tug-lbl">PTS / xPTS</span><b id="ms-x-away"></b></div>
+                <div class="ms-poss-pill" title="控球回合占比">
+                  <div class="ms-poss-a" id="ms-poss-a"></div>
+                  <div class="ms-poss-b" id="ms-poss-b"></div>
+                </div>
+                <div id="ms-bars-host"></div>
+                <div class="ms-footer-meta">
+                  <span id="ms-fouls"></span>
+                  <span id="ms-timeouts"></span>
+                </div>
+                <button id="ms-expand" class="hud-act-btn">📊 展开专业数据中心 ⤢</button>
+                <button id="ms-full-report-btn" class="hud-act-btn">完整战报</button>
               </div>
-              <div id="ms-bars-host"></div>
-              <div class="ms-footer-meta">
-                <span id="ms-fouls">犯规 0 - 0</span>
-                <span id="ms-timeouts">暂停 3 - 3</span>
+              <div class="ms-expanded">
+                <div class="ms-title"><b>比赛数据中心 <small>MATCH CENTER</small></b>
+                  <button class="hud-tool-btn" id="ms-shrink">收起 ↘</button></div>
+                <div class="bc-tabs">${Object.entries(tabs).map(([key, label]) =>
+                  '<button class="bc-tab" data-live-tab="' + key + '">' + label + '</button>').join('')}</div>
+                <div class="pro-live-body" id="ms-body"></div>
               </div>
-              <button id="ms-full-report-btn" class="hud-act-btn" style="width:100%;background:var(--accent);">完整数据 REPORT</button>
             </div>
           </div>
 
@@ -285,7 +327,148 @@ export function createLiveMatchView(root, ctx) {
       finalTitle: root.querySelector('#final-title'),
       finalScoreline: root.querySelector('#final-scoreline'),
       finalMvpBox: root.querySelector('#final-mvp-box'),
+      phase: root.querySelector('#hud-phase'),
+      phaseTag: root.querySelector('#phase-tag'),
+      phaseLabel: root.querySelector('#phase-label'),
+      perf: root.querySelector('#hud-perf-badge'),
+      intensity: root.querySelectorAll('[data-live-int]'),
+      speeds: root.querySelectorAll('[data-speed]'),
+      winHome: root.querySelector('#ms-win-home'),
+      winAway: root.querySelector('#ms-win-away'),
+      winFill: root.querySelector('#ms-win-fill'),
+      xHome: root.querySelector('#ms-x-home'),
+      xAway: root.querySelector('#ms-x-away'),
+      drawerBtn: root.querySelector('#btn-ministats'),
+      drawerTabs: root.querySelectorAll('[data-live-tab]'),
+      drawerBody: root.querySelector('#ms-body'),
     };
+    dom.starters = createCards(dom.startersRow, false);
+    dom.bench = createCards(dom.benchRow, true);
+    dom.avoid = [dom.bottomLeft, dom.bottomRight, dom.miniStats].map((el) => ({ el }));
+    dom.bars = ['投篮命中率', '三分命中', '总篮板', '助攻 + 抢断'].map((label) => {
+      const row = document.createElement('div');
+      row.className = 'ms-tug';
+      row.innerHTML = `<div class="ms-tug-top"><b></b><span class="ms-tug-lbl">${label}</span><b></b></div>
+        <div class="ms-tug-track"><div class="ms-tug-a"></div><div class="ms-tug-b"></div></div>`;
+      dom.msBarsHost.appendChild(row);
+      const [a, b] = row.querySelectorAll('b');
+      return { a, b, fill: row.querySelector('.ms-tug-a') };
+    });
+    speechEl = document.createElement('div');
+    speechEl.className = 'world-speech';
+    speechEl.hidden = true;
+    dom.worldLayer.appendChild(speechEl);
+    setDrawer('compact');
+  }
+
+  function changed(el, key, value) {
+    let state = prevHudState.get(el);
+    if (!state) {
+      state = Object.create(null);
+      prevHudState.set(el, state);
+    }
+    if (state[key] === value) return false;
+    state[key] = value;
+    return true;
+  }
+
+  function setText(el, value) {
+    if (changed(el, 'text', value)) el.textContent = value;
+  }
+
+  function setWidth(el, value) {
+    if (changed(el, 'width', value)) el.style.width = value + '%';
+  }
+
+  function toggle(el, key, flag) {
+    if (changed(el, key, flag)) el.classList.toggle(key, flag);
+  }
+
+  function createCards(row, bench) {
+    return Array.from({ length: 5 }, () => {
+      const btn = document.createElement('button');
+      btn.className = 'hud-player-card' + (bench ? ' is-bench' : '');
+      btn.hidden = true;
+      btn.innerHTML = `<span class="hud-ball-dot" title="当前持球" hidden></span><span class="hud-mood-badge"></span>
+        <div class="hud-card-head"><span class="hud-card-num"></span><span class="hud-card-pos"></span><span class="rating-pill"></span></div>
+        <div class="hud-card-name"></div><div class="hud-card-pts"></div>
+        <div class="hud-stamina-track"><div class="hud-stamina-fill"></div></div>`;
+      row.appendChild(btn);
+      return {
+        btn, numEl: btn.querySelector('.hud-card-num'), posEl: btn.querySelector('.hud-card-pos'),
+        nameEl: btn.querySelector('.hud-card-name'), ptsEl: btn.querySelector('.hud-card-pts'),
+        rtgEl: btn.querySelector('.rating-pill'), stamFillEl: btn.querySelector('.hud-stamina-fill'),
+        moodEl: btn.querySelector('.hud-mood-badge'), ballDotEl: btn.querySelector('.hud-ball-dot'),
+      };
+    });
+  }
+
+  function invalidateRects() {
+    rectTime = -Infinity;
+  }
+
+  function setDrawer(mode) {
+    drawer = mode;
+    const expanded = mode === 'expanded';
+    dom.miniStats.classList.toggle('is-expanded', expanded);
+    dom.miniStats.classList.toggle('is-collapsed', mode === 'collapsed');
+    dom.hudLayer.dataset.drawer = mode;
+    dom.drawerBtn.classList.toggle('active', mode !== 'collapsed');
+    dom.drawerBtn.setAttribute('aria-expanded', String(expanded));
+    invalidateRects();
+    if (expanded) renderDrawer(true);
+    else if (latestSnap) renderMiniStats(latestSnap);
+  }
+
+  function renderDrawer(immediate = false) {
+    if (drawer !== 'expanded' || !latestSnap || cleanMode) return;
+    if (tab === 'events' && !immediate && !eventsChanged) return;
+    const delay = 400 - (performance.now() - lastDrawerPaint);
+    if (delay > 0 && !immediate) {
+      drawerTimer ??= setTimeout(() => {
+        drawerTimer = null;
+        renderDrawer();
+      }, delay);
+      return;
+    }
+    clearTimeout(drawerTimer);
+    drawerTimer = null;
+    lastDrawerPaint = performance.now();
+    const names = { homeName: homeTeam.nameCn, awayName: awayTeam.nameCn };
+    const data = tab === 'events' ? null : normalizeLiveAnalytics(
+      tab === 'shots' && shots.size ? { ...latestSnap, shots: [...shots.values()] } : latestSnap);
+    let html;
+    switch (tab) {
+      case 'momentum': html = renderMomentumHTML(data, names); break;
+      case 'stats': html = renderGroupedFotMobStatsHTML(data, names); break;
+      case 'events':
+        html = renderEventsHTML(events, eventFilter, true);
+        eventsChanged = false;
+        break;
+      case 'shots': html = renderShotsHTML(data, names, shotSide); break;
+      case 'ratings':
+        html = renderRatingsCourtHTML(data.homePlayers, data.awayPlayers, {
+          ...names, homeBench: data.homeBench, awayBench: data.awayBench,
+        });
+        break;
+    }
+    if (immediate) {
+      dom.drawerTabs.forEach((btn) => btn.classList.toggle('active', btn.dataset.liveTab === tab));
+      dom.drawerBody.scrollTop = 0;
+    }
+    if (lastBody === html) return;
+    lastBody = html;
+    // Keep the original filter buttons mounted between pointer-down and click.
+    if (!immediate && (tab === 'events' || tab === 'shots') && dom.drawerBody.querySelector('.pro-filters')) {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      const parts = tab === 'events' ? ['.pro-timeline'] : ['.pro-map', '.pro-shot-key', '.pro-channels'];
+      for (const selector of parts) {
+        dom.drawerBody.querySelector(selector).replaceWith(template.content.querySelector(selector));
+      }
+    } else {
+      dom.drawerBody.innerHTML = html;
+    }
   }
 
   function wireControls() {
@@ -295,14 +478,43 @@ export function createLiveMatchView(root, ctx) {
       cleanMode = !cleanMode;
       btnClean.classList.toggle('active', cleanMode);
       dom.hudLayer.classList.toggle('is-clean', cleanMode);
+      if (!cleanMode) renderDrawer(true);
     });
 
-    // Mini-Stats Drawer Toggle
-    const btnMs = root.querySelector('#btn-ministats');
-    btnMs?.addEventListener('click', () => {
-      showMiniStats = !showMiniStats;
-      btnMs.classList.toggle('active', showMiniStats);
-      dom.miniStats.classList.toggle('is-collapsed', !showMiniStats);
+    dom.drawerBtn.addEventListener('click', () => {
+      if (cleanMode) btnClean.click();
+      setDrawer(drawer === 'expanded' ? 'compact' : 'expanded');
+    });
+    root.querySelector('#ms-hide').addEventListener('click', () => setDrawer('collapsed'));
+    root.querySelector('#ms-shrink').addEventListener('click', () => setDrawer('compact'));
+    root.querySelector('#ms-expand').addEventListener('click', () => setDrawer('expanded'));
+    dom.miniStats.addEventListener('transitionend', (ev) => {
+      if (ev.propertyName === 'width' && ev.target === dom.miniStats) invalidateRects();
+    });
+    dom.miniStats.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-live-tab], [data-shot-side], [data-event-filter]');
+      if (!btn) return;
+      tab = btn.dataset.liveTab || tab;
+      shotSide = btn.dataset.shotSide || shotSide;
+      eventFilter = btn.dataset.eventFilter || eventFilter;
+      renderDrawer(true);
+    });
+    window.addEventListener('resize', invalidateRects);
+    dom.benchRow.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-live-bench]');
+      if (!btn || !latestSnap) return;
+      selectedBenchId = selectedBenchId === btn.dataset.liveBench ? null : btn.dataset.liveBench;
+      renderRosterCards(latestSnap);
+      invalidateRects();
+    });
+    dom.startersRow.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-live-starter]');
+      if (!btn || !selectedBenchId) return;
+      socket?.substitute(btn.dataset.liveStarter, selectedBenchId);
+      selectedBenchId = null;
+      triggerComicPop('实时换人指令!!', btn.getBoundingClientRect());
+      renderRosterCards(latestSnap);
+      invalidateRects();
     });
 
     // Camera Mode ('broadcast' | 'vertical' | 'hero')
@@ -337,8 +549,8 @@ export function createLiveMatchView(root, ctx) {
     // Speed buttons
     root.querySelectorAll('[data-speed]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        simSpeed = Number(btn.dataset.speed);
-        root.querySelectorAll('[data-speed]').forEach((b) => b.classList.toggle('active', b === btn));
+        const simSpeed = Number(btn.dataset.speed);
+        dom.speeds.forEach((b) => toggle(b, 'active', b === btn));
         socket?.setSpeed(simSpeed);
       });
     });
@@ -350,10 +562,13 @@ export function createLiveMatchView(root, ctx) {
 
     // Full Report / Exit
     const openReport = () => {
-      const targetId = finalReportId || matchId;
-      ctx.exitLiveToAnalytics(targetId);
+      if (finalReportId) ctx.exitLiveToAnalytics(finalReportId);
+      else {
+        tab = 'stats';
+        setDrawer('expanded');
+        triggerComicPop('终场后可查看完整战报');
+      }
     };
-    root.querySelector('#btn-open-report')?.addEventListener('click', openReport);
     root.querySelector('#ms-full-report-btn')?.addEventListener('click', openReport);
     root.querySelector('#final-report-btn')?.addEventListener('click', openReport);
 
@@ -365,7 +580,7 @@ export function createLiveMatchView(root, ctx) {
     root.querySelectorAll('[data-live-int]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const lvl = Number(btn.dataset.liveInt);
-        root.querySelectorAll('[data-live-int]').forEach((b) => b.classList.toggle('active', b === btn));
+        dom.intensity.forEach((b) => toggle(b, 'active', b === btn));
         socket?.setTactics({ intensity: lvl });
       });
     });
@@ -451,10 +666,10 @@ export function createLiveMatchView(root, ctx) {
     if (!dom.sbArrHome || !dom.sbArrAway) return;
     const isVert = cameraMode === 'vertical';
     const poss = latestSnap?.possession || 'home';
-    dom.sbArrHome.textContent = isVert ? '▲' : '▶';
-    dom.sbArrAway.textContent = isVert ? '▼' : '◀';
-    dom.sbArrHome.classList.toggle('active', poss === 'home');
-    dom.sbArrAway.classList.toggle('active', poss === 'away');
+    setText(dom.sbArrHome, isVert ? '▲' : '▶');
+    setText(dom.sbArrAway, isVert ? '▼' : '◀');
+    toggle(dom.sbArrHome, 'active', poss === 'home');
+    toggle(dom.sbArrAway, 'active', poss === 'away');
   }
 
   function pushPbpLine(side, tag, text) {
@@ -490,19 +705,20 @@ export function createLiveMatchView(root, ctx) {
   function spawnWorldOnoBurst(text, worldPos, isRed = false) {
     if (!dom.worldLayer) return;
     let sx = window.innerWidth * 0.5;
-    let sy = window.innerHeight * 0.38;
+    const height = worldHeight || window.innerHeight;
+    let sy = height * 0.38;
     if (renderer && Array.isArray(worldPos) && worldPos.length >= 3) {
       const proj = renderer.projectSimToScreen(worldPos[0], worldPos[1], worldPos[2]);
       if (proj && proj.visible) {
         sx = Math.max(90, Math.min(window.innerWidth - 90, proj.x));
-        sy = Math.max(84, Math.min(window.innerHeight - 120, proj.y));
+        sy = Math.max(40, Math.min(height - 48, proj.y));
       }
     }
     const el = document.createElement('div');
     el.className = 'world-ono-burst';
     el.style.left = `${sx.toFixed(0)}px`;
     el.style.top = `${sy.toFixed(0)}px`;
-    el.style.setProperty('--r', `${(Math.random() * 12 - 6).toFixed(1)}deg`);
+    el.style.setProperty('--r', `${(-1 - Math.random() * 4).toFixed(1)}deg`);
     el.innerHTML = createOnoBurstSVG(text, isRed);
     dom.worldLayer.appendChild(el);
     setTimeout(() => el.remove(), 1180);
@@ -514,7 +730,7 @@ export function createLiveMatchView(root, ctx) {
     renderer?.triggerCutinVfx();
 
     const side = ev.side || 'home';
-    const art = ev.art || '/assets/coach-eyecatch.jpg';
+    const art = normalizeAssetUrl(ev.art) || '/assets/coach-eyecatch.webp';
     const playerLabel = `#${ev.jerseyNum ?? ev.num ?? ''} ${ev.playerName || ev.nameCn || '王牌'}`;
     const skillName = ev.skillName || ev.title || '王牌觉醒!!';
     const skillEn = ev.skillEn || 'OVERDRIVE';
@@ -543,317 +759,277 @@ export function createLiveMatchView(root, ctx) {
   function renderMiniStats(snap) {
     const hs = snap.homeStats || {};
     const as = snap.awayStats || {};
-    const hPoss = Number(hs.possessions ?? hs.poss ?? 50);
-    const aPoss = Number(as.possessions ?? as.poss ?? 50);
-    const totalPoss = hPoss + aPoss || 100;
-    const hPct = Math.round((hPoss / totalPoss) * 100);
-    const aPct = 100 - hPct;
-    dom.msPossA.style.width = `${hPct}%`;
-    dom.msPossA.textContent = `${hPct}%`;
-    dom.msPossB.style.width = `${aPct}%`;
-    dom.msPossB.textContent = `${aPct}%`;
-
-    const hFgPct = hs.fga ? Math.round((hs.fgm / hs.fga) * 100) : Number(hs.fgPct ?? 0);
-    const aFgPct = as.fga ? Math.round((as.fgm / as.fga) * 100) : Number(as.fgPct ?? 0);
-
-    const bars = [
-      { lbl: '投篮命中%', a: hFgPct, b: aFgPct, fmt: '%' },
-      { lbl: '三分命中', a: Number(hs.tpm ?? hs.threeMade ?? 0), b: Number(as.tpm ?? as.threeMade ?? 0), fmt: '' },
-      { lbl: '总篮板', a: Number(hs.reb ?? 0), b: Number(as.reb ?? 0), fmt: '' },
-      { lbl: '助攻+抢断', a: Number(hs.ast ?? 0) + Number(hs.stl ?? 0), b: Number(as.ast ?? 0) + Number(as.stl ?? 0), fmt: '' },
-    ];
-
-    dom.msBarsHost.innerHTML = bars
-      .map((r) => {
-        const tot = r.a + r.b || 1;
-        const pa = ((r.a / tot) * 100).toFixed(1);
-        return `
-          <div class="ms-tug">
-            <div class="ms-tug-top">
-              <span>${r.a}${r.fmt}</span>
-              <span class="ms-tug-lbl">${r.lbl}</span>
-              <span>${r.b}${r.fmt}</span>
-            </div>
-            <div class="ms-tug-track">
-              <div class="ms-tug-a" style="width:${pa}%"></div>
-              <div class="ms-tug-b" style="width:${(100 - Number(pa)).toFixed(1)}%"></div>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-
-    const tf = snap.teamFouls || {};
-    const to = snap.timeouts || {};
-    dom.msFouls.textContent = `犯规 ${tf.home ?? 0} - ${tf.away ?? 0}`;
-    dom.msTimeouts.textContent = `暂停 ${to.home ?? 3} - ${to.away ?? 3}`;
+    const hPoss = Number(hs.possessions ?? hs.poss ?? 0);
+    const aPoss = Number(as.possessions ?? as.poss ?? 0);
+    const share = (a, b) => a + b ? Math.round(100 * a / (a + b)) : 50;
+    const homePct = share(hPoss, aPoss);
+    const { winProb, homePts, awayPts, xPts, xEstimated } = scoreMetrics(snap);
+    setText(dom.winHome, winProb.home + '%');
+    setText(dom.winAway, winProb.away + '%');
+    setWidth(dom.winFill, winProb.home);
+    setText(dom.xHome, `${homePts} / ${xEstimated.home ? '≈' : ''}${xPts.home.toFixed(1)}`);
+    setText(dom.xAway, `${awayPts} / ${xEstimated.away ? '≈' : ''}${xPts.away.toFixed(1)}`);
+    setWidth(dom.msPossA, homePct);
+    setWidth(dom.msPossB, 100 - homePct);
+    setText(dom.msPossA, `球权 ${homePct}%`);
+    setText(dom.msPossB, `${100 - homePct}%`);
+    const fg = (s) => s.fga ? Math.round(100 * s.fgm / s.fga) : Number(s.fgPct ?? 0);
+    const bar = (i, a, b, suffix = '') => {
+      const row = dom.bars[i];
+      setText(row.a, a + suffix);
+      setText(row.b, b + suffix);
+      setWidth(row.fill, share(a, b));
+    };
+    bar(0, fg(hs), fg(as), '%');
+    bar(1, hs.tpm ?? hs.threeMade ?? 0, as.tpm ?? as.threeMade ?? 0);
+    bar(2, hs.reb ?? 0, as.reb ?? 0);
+    bar(3, (hs.ast ?? 0) + (hs.stl ?? 0), (as.ast ?? 0) + (as.stl ?? 0));
+    setText(dom.msFouls, `犯规 ${snap.teamFouls?.home ?? 0} - ${snap.teamFouls?.away ?? 0}`);
+    setText(dom.msTimeouts, `暂停 ${snap.timeouts?.home ?? 3} - ${snap.timeouts?.away ?? 3}`);
   }
 
-  function renderRosterCards(snap) {
-    const carrierId = snap.ball?.carrierId;
-    const homeOnCourt = flattenSnapPlayers(snap).filter((p) => (p.side || 'home') === 'home');
-    const onCourtIds = new Set(homeOnCourt.map((p) => String(p.id)));
-
-    const benchSource = Array.isArray(snap.homeBench)
-      ? snap.homeBench
-      : userBenchList.filter((p) => !onCourtIds.has(String(p.id)));
-
-    // Hint bar when a bench player is armed for live substitution
-    if (selectedBenchId) {
-      const bObj = benchSource.find((b) => String(b.id) === String(selectedBenchId));
-      dom.subHint.style.display = 'block';
-      dom.subHint.textContent = `换人就绪：点击下方场上首发，派上 #${bObj?.num ?? bObj?.jerseyNum ?? ''} ${bObj?.nameCn || '替补'}`;
-    } else {
-      dom.subHint.style.display = 'none';
+  function patchCard(card, player, bench, carrierId) {
+    const { btn, numEl, posEl, nameEl, ptsEl, rtgEl, stamFillEl, moodEl, ballDotEl } = card;
+    if (btn.hidden !== !player) btn.hidden = !player;
+    if (!player) return;
+    const id = String(player.id);
+    if (changed(btn, 'player', id)) btn.dataset[bench ? 'liveBench' : 'liveStarter'] = id;
+    const carrier = !bench && (player.hasBall || (carrierId != null && String(carrierId) === id));
+    toggle(btn, 'is-carrier', !!carrier);
+    toggle(btn, 'is-selected', bench && selectedBenchId === id);
+    toggle(btn, 'is-sub-target', !bench && !!selectedBenchId);
+    if (ballDotEl.hidden === !!carrier) ballDotEl.hidden = !carrier;
+    setText(numEl, '#' + (player.num ?? player.jerseyNum ?? player.jersey ?? '–'));
+    setText(posEl, player.pos || player.position || '');
+    setText(nameEl, player.nameCn || player.name || '');
+    setText(ptsEl, `${player.pts ?? player.stats?.pts ?? 0}分 · ${player.fouls ?? player.pf ?? player.stats?.fouls ?? 0}犯`);
+    const rating = player.rating ?? player.rtg;
+    const tier = rating == null ? '' : ratingTierClass(rating);
+    if (changed(rtgEl, 'tier', tier)) rtgEl.className = 'rating-pill ' + tier;
+    setText(rtgEl, rating == null ? '—' : (tier === 'star' ? '★' : '') + Number(rating).toFixed(1));
+    const stam = Math.max(0, Math.min(100, Math.round(player.stamina ?? 100)));
+    setWidth(stamFillEl, stam);
+    toggle(stamFillEl, 'low', stam < 40);
+    if (changed(moodEl, 'mood', player.mood || 'normal')) {
+      const mood = moodMeta(player.mood);
+      moodEl.className = 'hud-mood-badge ' + mood.cls;
+      moodEl.title = mood.title;
+      setText(moodEl, mood.sym);
     }
-
-    // 5 Active Starters (--paper cards; carrier turns solid --accent with basketball dot)
-    dom.startersRow.innerHTML = homeOnCourt
-      .map((p) => {
-        const isCarrier = carrierId != null && String(carrierId) === String(p.id);
-        const stam = Math.max(0, Math.min(100, Math.round(Number(p.stamina ?? 85))));
-        const mood = moodMeta(p.mood);
-        const pts = p.pts ?? p.stats?.pts ?? 0;
-        const fouls = p.fouls ?? p.stats?.fouls ?? 0;
-        return `
-          <button class="hud-player-card ${isCarrier ? 'is-carrier' : ''} ${selectedBenchId ? 'is-sub-target' : ''}" data-live-starter="${escapeHtml(p.id)}">
-            ${isCarrier ? '<span class="hud-ball-dot" title="当前持球"></span>' : ''}
-            <span class="hud-mood-badge ${mood.cls}" title="${mood.title}">${mood.sym}</span>
-            <div class="hud-card-head">
-              <span class="hud-card-num">#${escapeHtml(p.num ?? p.jerseyNum ?? '')}</span>
-              <span class="hud-card-pos">${escapeHtml(p.pos || '')}</span>
-            </div>
-            <div class="hud-card-name">${escapeHtml(p.nameCn || p.name || '')}</div>
-            <div class="hud-card-pts">${pts}分 · ${fouls}犯</div>
-            <div class="hud-stamina-track">
-              <div class="hud-stamina-fill ${stam < 40 ? 'low' : ''}" style="width:${stam}%;"></div>
-            </div>
-          </button>
-        `;
-      })
-      .join('');
-
-    // Muted Steel-Blue Bench Cards (#c9d8f1)
-    dom.benchRow.innerHTML = benchSource
-      .slice(0, 5)
-      .map((b) => {
-        const stam = Math.max(0, Math.min(100, Math.round(Number(b.stamina ?? 96))));
-        const isSel = String(selectedBenchId) === String(b.id);
-        return `
-          <button class="hud-player-card is-bench ${isSel ? 'is-selected' : ''}" data-live-bench="${escapeHtml(b.id)}" title="点击选中替补，再点击场上首发完成实时换人">
-            <div class="hud-card-head">
-              <span class="hud-card-num" style="font-size:15px;">#${escapeHtml(b.num ?? b.jerseyNum ?? '')}</span>
-              <span class="hud-card-pos">${escapeHtml(b.pos || '')}</span>
-            </div>
-            <div class="hud-card-name" style="font-size:12px;">${escapeHtml(b.nameCn || b.name || '')}</div>
-            <div class="hud-stamina-track">
-              <div class="hud-stamina-fill" style="width:${stam}%;"></div>
-            </div>
-          </button>
-        `;
-      })
-      .join('');
-
-    dom.benchRow.querySelectorAll('[data-live-bench]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const bid = btn.dataset.liveBench;
-        selectedBenchId = String(selectedBenchId) === String(bid) ? null : bid;
-        if (latestSnap) renderRosterCards(latestSnap);
-      });
-    });
-
-    dom.startersRow.querySelectorAll('[data-live-starter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!selectedBenchId) return;
-        const outId = btn.dataset.liveStarter;
-        const inId = selectedBenchId;
-        selectedBenchId = null;
-        socket?.substitute(outId, inId);
-        triggerComicPop('实时换人指令!!', btn.getBoundingClientRect());
-        if (latestSnap) renderRosterCards(latestSnap);
-      });
-    });
   }
+
+  function renderRosterCards(snap, home = flattenSnapPlayers(snap).filter((p) => p.side !== 'away')) {
+    const bench = snap.homeBench ?? userBenchList.filter((p) => !snapById.has(String(p.id)));
+    const selected = selectedBenchId && bench.find((p) => String(p.id) === selectedBenchId);
+    if (!selected) selectedBenchId = null;
+    if (changed(dom.subHint, 'show', !!selected)) dom.subHint.style.display = selected ? 'block' : 'none';
+    if (selected) setText(dom.subHint, `换人就绪 · 点击首发换上 #${selected.num ?? selected.jerseyNum} ${selected.nameCn || '替补'}`);
+    for (let i = 0; i < 5; i++) {
+      patchCard(dom.starters[i], home[i], false, snap.ball?.carrierId);
+      patchCard(dom.bench[i], bench[i], true);
+    }
+  }
+
+  function logEvent(ev) {
+    const player = snapById.get(String(ev.playerId ?? ev.actorId));
+    const entry = {
+      ...ev, playerName: ev.playerName || player?.nameCn,
+      side: ev.side || player?.side || latestSnap?.possession,
+      quarter: ev.quarter ?? latestSnap?.quarter, clock: ev.clock ?? latestSnap?.clock,
+      score: ev.score || latestSnap?.score,
+    };
+    events.push(entry);
+    eventsChanged = true;
+    if (events.length > 300) events.shift();
+    if (tab === 'events') renderDrawer();
+    return entry;
+  }
+
+  function shotKey(shot) {
+    const coords = [shot.playerId, shot.courtX ?? shot.x, shot.courtZ ?? shot.z];
+    return shot.quarter != null && shot.clock != null
+      ? [shot.quarter, shot.clock, ...coords].join('/')
+      : shot.id ?? [...coords, shot.side, shot.made, shot.points].join('/');
+  }
+
+  function rememberShot(shot) {
+    if (!shot) return;
+    const key = shotKey(shot);
+    if (shots.has(key) && shot.countsAsAttempt == null) return;
+    shots.set(key, shot);
+  }
+
+  const contactLabels = {
+    screen: '砰!! 掩护命中', boxout: '卡位!!', bump: '身体对抗!', body_bump: '身体对抗!', block: '火锅大帽!!',
+  };
+
+  function trackContacts(snap) {
+    for (const contact of snap.contacts || []) {
+      if (contact?.id == null || contacts.has(contact.id)) continue;
+      contacts.add(contact.id);
+      if (contacts.size > 120) contacts.delete(contacts.values().next().value);
+      const label = contact.label || contactLabels[contact.kind] || '对抗!';
+      renderer?.triggerContactVfx?.(contact);
+      if (contact.intensity >= 0.55 || ['screen', 'boxout', 'block'].includes(contact.kind)) {
+        logEvent({ ...contact, type: 'contact', label });
+      }
+      const now = performance.now();
+      if (now - lastContact < 750) continue;
+      lastContact = now;
+      spawnWorldOnoBurst(label, [contact.x, contact.y ?? 1.4, contact.z], contact.kind === 'block');
+    }
+  }
+
+  const phases = {
+    transition: '转换', setup: '落位', screen_action: '挡拆', screen: '挡拆', drive: '强突',
+    read_react: '强突', finish: '终结', rebound_battle: '争板', pass: '传切',
+  };
 
   function applySnapshotToHud(snap) {
     if (!snap) return;
     latestSnap = snap;
-
+    // Older callout frames omit clock and score. The next tick includes the play.
+    if (pendingCallouts.length) {
+      for (const { entry, payload } of pendingCallouts) {
+        if (!payload.score && snap.score) entry.score = snap.score;
+        if (payload.clock == null && entry.quarter === snap.quarter) entry.clock = snap.clock;
+      }
+      pendingCallouts.length = 0;
+      eventsChanged = true;
+    }
+    const players = flattenSnapPlayers(snap);
+    snapById.clear();
+    for (const p of players) snapById.set(String(p.id), p);
+    const home = players.filter((p) => p.side !== 'away');
     const hScore = Number(snap.score?.home ?? snap.homeScore ?? 0);
     const aScore = Number(snap.score?.away ?? snap.awayScore ?? 0);
-    dom.sbHomeScore.textContent = hScore;
-    dom.sbAwayScore.textContent = aScore;
-    dom.sbHomeScore.classList.toggle('is-leading', hScore > aScore);
-    dom.sbAwayScore.classList.toggle('is-leading', aScore > hScore);
-
+    setText(dom.sbHomeScore, hScore);
+    setText(dom.sbAwayScore, aScore);
+    toggle(dom.sbHomeScore, 'is-leading', hScore > aScore);
+    toggle(dom.sbAwayScore, 'is-leading', aScore > hScore);
     const q = Number(snap.quarter ?? 1);
-    dom.sbQuarter.textContent = q > 4 ? `OT${q - 4}` : `Q${q}`;
-    dom.sbClock.textContent = formatClock(snap.clock);
-
+    setText(dom.sbQuarter, q > 4 ? 'OT' + (q - 4) : 'Q' + q);
+    setText(dom.sbClock, formatClock(snap.clock));
     const sc = Math.max(0, Math.ceil(Number(snap.shotClock ?? 24)));
-    dom.sbShotClock.textContent = `${sc}s`;
-    dom.sbShotClock.classList.toggle('urgent', sc <= 5);
-
-    // Total elapsed % across 4 quarters
+    setText(dom.sbShotClock, sc + 's');
+    toggle(dom.sbShotClock, 'urgent', sc <= 5);
     const qLen = MATCH_RULES.quarterSeconds;
-    const remSec = typeof snap.clock === 'number' ? snap.clock : qLen;
-    const elapsed = (Math.min(4, q) - 1) * qLen + Math.max(0, qLen - remSec);
-    const pct = Math.min(100, Math.max(0, (elapsed / (4 * qLen)) * 100));
-    dom.sbProgress.style.width = `${pct.toFixed(1)}%`;
-
+    const rem = typeof snap.clock === 'number' ? snap.clock : qLen;
+    setWidth(dom.sbProgress, Math.min(100, Math.max(0, (q * qLen - rem) * 25 / qLen)).toFixed(1));
     updateAttackArrows();
 
-    // Sync active tactics controls
+    const play = snap.playContext || {};
     const tac = snap.activeTactics?.home || snap.activeTactics || {};
-    if (tac.offensePlay && dom.offSelect && dom.offSelect.value !== tac.offensePlay) {
-      dom.offSelect.value = tac.offensePlay;
+    setText(dom.phaseTag, phases[play.phase] || (play.passLane?.active ? '传切' : '战术'));
+    setText(dom.phaseLabel, play.stepLabel || OFFENSIVE_PLAYS[play.offensePlay || tac.offensePlay]?.nameCn || '组织进攻');
+    toggle(dom.phase, 'is-screen', !!play.screenActive);
+    if (tac.offensePlay && dom.offSelect.value !== tac.offensePlay) dom.offSelect.value = tac.offensePlay;
+    if (tac.defenseScheme && dom.defSelect.value !== tac.defenseScheme) dom.defSelect.value = tac.defenseScheme;
+    if (tac.intensity != null) dom.intensity.forEach((b) => toggle(b, 'active', +b.dataset.liveInt === +tac.intensity));
+    if (snap.speed != null) dom.speeds.forEach((b) => toggle(b, 'active', +b.dataset.speed === +snap.speed));
+    setText(dom.toCount, snap.timeouts?.home ?? 3);
+    const energy = Math.min(100, Math.round(home.reduce((best, p) => Math.max(best, p.skillEnergy ?? p.energy ?? 0), snap.skillEnergy?.home ?? 0)));
+    setText(dom.skillPct, energy + '%');
+    toggle(dom.skillBtn, 'skill-ready', energy >= 100);
+    renderRosterCards(snap, home);
+    const recent = snap.liveAnalytics?.recentShots;
+    if (Array.isArray(recent) && recent.length) {
+      // Absorb every new attempt after a skipped frame without rescanning a stable list.
+      let first = recent.length;
+      while (first && (!recent[first - 1] || shotKey(recent[first - 1]) !== lastSnapshotShot)) first--;
+      for (let i = first; i < recent.length; i++) rememberShot(recent[i]);
+      if (first < recent.length && recent[recent.length - 1]) lastSnapshotShot = shotKey(recent[recent.length - 1]);
     }
-    if (tac.defenseScheme && dom.defSelect && dom.defSelect.value !== tac.defenseScheme) {
-      dom.defSelect.value = tac.defenseScheme;
-    }
-    if (tac.intensity != null) {
-      root.querySelectorAll('[data-live-int]').forEach((b) => {
-        b.classList.toggle('active', Number(b.dataset.liveInt) === Number(tac.intensity));
-      });
-    }
-
-    // Timeouts & Skill Energy meter
-    const homeTo = snap.timeouts?.home ?? 3;
-    dom.toCount.textContent = homeTo;
-
-    const homePlayers = flattenSnapPlayers(snap).filter((p) => (p.side || 'home') === 'home');
-    const maxEnergy = homePlayers.reduce((m, p) => Math.max(m, Number(p.skillEnergy ?? snap.skillEnergy?.home ?? 0)), 0);
-    const pctEnergy = Math.min(100, Math.round(maxEnergy));
-    dom.skillPct.textContent = `${pctEnergy}%`;
-    dom.skillBtn.classList.toggle('skill-ready', pctEnergy >= 100);
-
-    renderMiniStats(snap);
-    renderRosterCards(snap);
+    trackContacts(snap);
+    if (drawer === 'compact') renderMiniStats(snap);
+    if (drawer === 'expanded') renderDrawer();
   }
 
   // ---- 60fps World-Space Projection + Smart Ball-Occlusion Avoidance ----
-  function handleRendererFrame(frameInfo = null) {
+  function handleRendererFrame(frameInfo = {}) {
     if (!renderer || !dom.worldLayer) return;
+    const now = performance.now();
+    if (now - rectTime >= 500) {
+      for (const target of dom.avoid) target.rect = target.el.getBoundingClientRect();
+      worldTop = dom.worldLayer.offsetTop;
+      worldHeight = dom.worldLayer.clientHeight;
+      rectTime = now;
+    }
+    const dt = frameInfo.dt;
+    if (dt > 0) {
+      const sample = dt > 1 ? dt / 1000 : dt;
+      frameDuration = frameDuration ? frameDuration + (sample - frameDuration) * 0.08 : sample;
+    }
+    if (now - fpsTime >= 500) {
+      fpsTime = now;
+      const perf = frameInfo.perf || {};
+      const fallback = perf.fps == null || perf.drawCalls == null ? renderer.getPerfStats?.() : null;
+      const rate = perf.fps ?? fallback?.fps ?? (frameDuration && 1 / frameDuration);
+      setText(dom.perf, `${rate ? Math.round(rate) : '--'} FPS · ${perf.drawCalls ?? fallback?.drawCalls ?? '--'} DC`);
+    }
 
-    const snapPlayers = flattenSnapPlayers(latestSnap);
-    const snapById = new Map(snapPlayers.map((p) => [String(p.id), p]));
-    const carrierId = latestSnap?.ball?.carrierId;
-    const screenList = Array.isArray(frameInfo?.playersScreen) && frameInfo.playersScreen.length
-      ? frameInfo.playersScreen
-      : snapPlayers.map((p) => {
-          const proj = renderer.projectSimToScreen(Number(p.x || 0), 2.3, Number(p.z || 0));
-          return {
-            id: p.id,
-            side: p.side || 'home',
-            jerseyNum: p.num ?? p.jerseyNum ?? '',
-            hasBall: carrierId != null && String(carrierId) === String(p.id),
-            x: proj?.x ?? 0,
-            y: proj?.y ?? 0,
-            visible: Boolean(proj?.visible),
-          };
-        });
-
-    const seenIds = new Set();
-
+    if (activeSpeech && now >= activeSpeech.expiresAt) activeSpeech = null;
+    let speaking = false;
+    const visible = frameInfo.playersScreen;
+    const screenList = visible?.length ? visible : [...snapById.values()].map((p) => ({
+      id: p.id, ...renderer.projectSimToScreen(p.x ?? 0, 2.3, p.z ?? 0),
+    }));
     for (const sp of screenList) {
-      const pid = String(sp.id);
-      const meta = snapById.get(pid);
-      seenIds.add(pid);
-
-      let el = nameplatePool.get(pid);
+      const id = String(sp.id);
+      const player = snapById.get(id);
+      if (!player) continue;
+      let el = nameplatePool.get(id);
       if (!el) {
         el = document.createElement('div');
         el.className = 'world-nameplate';
+        const number = document.createElement('span');
+        number.className = 'np-num';
+        number.textContent = '#' + (sp.jerseyNum ?? player.num ?? player.jerseyNum ?? '');
+        el.append(number, player.nameCn || player.name || '');
         dom.worldLayer.appendChild(el);
-        nameplatePool.set(pid, el);
+        nameplatePool.set(id, el);
       }
-
-      const displayNum = sp.jerseyNum ?? meta?.num ?? meta?.jerseyNum ?? '';
-      const displayName = meta?.nameCn || meta?.name || '';
-      const labelKey = `${displayNum}|${displayName}`;
-      if (el.dataset.labelKey !== labelKey) {
-        el.dataset.labelKey = labelKey;
-        el.innerHTML = `<span class="np-num">#${escapeHtml(displayNum)}</span><span>${escapeHtml(displayName)}</span>`;
+      if (el.hidden !== !sp.visible) el.hidden = !sp.visible;
+      if (!sp.visible) continue;
+      const x = Number(sp.headX ?? sp.x ?? 0).toFixed(1);
+      const y = Number(sp.headY ?? sp.y ?? 0);
+      toggle(el, 'is-carrier', !!sp.hasBall || String(latestSnap?.ball?.carrierId) === id);
+      toggle(el, 'side-away', (sp.side || player.side) === 'away');
+      el.style.transform = `translate3d(${x}px, ${(y - 8).toFixed(1)}px, 0) translate(-50%, -100%)`;
+      if (activeSpeech && String(activeSpeech.playerId) === id) {
+        speaking = true;
+        setText(speechEl, activeSpeech.text);
+        speechEl.style.transform = `translate3d(${x}px, ${(y - 36).toFixed(1)}px, 0) translate(-50%, -125%)`;
       }
-
-      if (!sp.visible) {
-        el.style.display = 'none';
-        continue;
-      }
-
-      const px = Number(sp.headX ?? sp.x ?? 0);
-      const py = Number(sp.headY ?? sp.y ?? 0);
-      const isCarrier = Boolean(sp.hasBall || (carrierId != null && String(carrierId) === pid));
-
-      el.style.display = 'flex';
-      el.classList.toggle('is-carrier', isCarrier);
-      el.classList.toggle('side-away', (sp.side || meta?.side || 'home') === 'away');
-      el.style.transform = `translate3d(${px.toFixed(1)}px, ${(py - 8).toFixed(1)}px, 0) translate(-50%, -100%)`;
-
-      // Update world-space pointer speech bubble if this player is speaking
-      if (activeSpeech && String(activeSpeech.playerId) === pid) {
-        if (performance.now() > activeSpeech.expiresAt) {
-          activeSpeech = null;
-          if (speechEl) speechEl.style.display = 'none';
-        } else {
-          if (!speechEl) {
-            speechEl = document.createElement('div');
-            speechEl.className = 'world-speech';
-            dom.worldLayer.appendChild(speechEl);
-          }
-          speechEl.style.display = 'block';
-          speechEl.textContent = activeSpeech.text;
-          speechEl.style.left = `${px.toFixed(1)}px`;
-          speechEl.style.top = `${(py - 36).toFixed(1)}px`;
+    }
+    if (speechEl.hidden === speaking) speechEl.hidden = !speaking;
+    if (nameplatePool.size > snapById.size) {
+      for (const [id, el] of nameplatePool) {
+        if (!snapById.has(id)) {
+          el.remove();
+          nameplatePool.delete(id);
         }
       }
     }
 
-    // Remove stale nameplates after substitutions
-    for (const [pid, el] of nameplatePool.entries()) {
-      if (!seenIds.has(pid)) {
-        el.remove();
-        nameplatePool.delete(pid);
-      }
-    }
-
-    // Smart Ball-Occlusion Avoidance (`clear-ball`, 58px proximity margin)
-    let ballPos = frameInfo?.ballScreen || renderer.getBallScreenPos?.();
-    if ((!ballPos || !ballPos.visible) && latestSnap?.ball) {
-      ballPos = renderer.projectSimToScreen(
-        Number(latestSnap.ball.x || 0),
-        Number(latestSnap.ball.y || 1.2),
-        Number(latestSnap.ball.z || 0)
-      );
-    }
-
+    const ball = frameInfo.ballScreen || renderer.getBallScreenPos?.();
+    const ballY = (ball?.y ?? 0) + worldTop;
     const pad = 58;
-    const checkOcclude = (el) => {
-      if (!el) return;
-      if (!ballPos || !ballPos.visible) {
-        el.classList.remove('clear-ball');
-        return;
-      }
-      const r = el.getBoundingClientRect();
-      const near =
-        ballPos.x >= r.left - pad &&
-        ballPos.x <= r.right + pad &&
-        ballPos.y >= r.top - pad &&
-        ballPos.y <= r.bottom + pad;
-      el.classList.toggle('clear-ball', near);
-    };
-
-    checkOcclude(dom.bottomLeft);
-    checkOcclude(dom.bottomRight);
-    checkOcclude(dom.miniStats);
+    for (const { el, rect: r } of dom.avoid) {
+      const near = !!ball?.visible && ball.x >= r.left - pad && ball.x <= r.right + pad &&
+        ballY >= r.top - pad && ballY <= r.bottom + pad;
+      toggle(el, 'clear-ball', near && !(el === dom.miniStats && drawer === 'expanded'));
+    }
   }
 
   function showFinalPoster(ev) {
+    ctx.closeDareModal();
     finalReportId = ev.reportId || ev.matchId || matchId;
     const hScore = Number(ev.homeScore ?? ev.score?.home ?? latestSnap?.score?.home ?? 0);
     const aScore = Number(ev.awayScore ?? ev.score?.away ?? latestSnap?.score?.away ?? 0);
     const won = hScore >= aScore;
-    const mvp = ev.mvp || {};
+    const mvp = ev.mvp || ev.report?.mvp || {};
+    const rating = mvp.rtg ?? mvp.rating;
 
     dom.finalPoster.classList.toggle('is-defeat', !won);
     dom.finalTitle.textContent = won ? '主场大胜!! VICTORY!!' : '惜败收官 · 重整旗鼓!';
@@ -862,11 +1038,13 @@ export function createLiveMatchView(root, ctx) {
       <div class="num" style="font-size:12px;color:var(--accent);letter-spacing:.1em;">GAME MVP · 全场最佳</div>
       <div class="display" style="font-size:22px;margin-top:2px;">${escapeHtml(mvp.name || mvp.headline || `${homeTeam.nameCn} 全队鏖战`)}</div>
       <div class="num" style="font-size:14px;color:var(--ink-muted);margin-top:2px;">
-        ${mvp.pts != null ? `${mvp.pts} PTS · ${mvp.reb ?? 0} REB · ${mvp.ast ?? 0} AST · RATING ${Number(mvp.rtg ?? mvp.rating ?? 8.8).toFixed(1)}` : '真实赛果已归档至 SQLite 赛季战绩库'}
+        ${mvp.pts != null ? `${mvp.pts} PTS · ${mvp.reb ?? 0} REB · ${mvp.ast ?? 0} AST · RATING ${rating == null ? '—' : Number(rating).toFixed(1)}` : '本场赛果已存档，可在战报中查看详细统计。'}
       </div>
     `;
     dom.finalOverlay.classList.add('open');
+    api.invalidateMatchCaches(finalReportId);
     ctx.refreshLeagueState().catch(() => {});
+    api.getMatchReport(finalReportId).catch(() => {});
   }
 
   async function mount(opts = {}) {
@@ -879,21 +1057,26 @@ export function createLiveMatchView(root, ctx) {
     cameraMode = 'broadcast';
     risograph = true;
     cleanMode = false;
-    showMiniStats = true;
+    drawer = 'compact';
+    tab = 'momentum';
+    shotSide = eventFilter = 'all';
+    lastBody = '';
+    frameDuration = worldHeight = worldTop = 0;
+    rectTime = fpsTime = lastContact = lastDrawerPaint = -Infinity;
+    prevHudState = new WeakMap();
     formationPadOpen = false;
-    simSpeed = 1;
     selectedBenchId = null;
     finalReportId = null;
     pbpLines = [];
 
     document.body.classList.add('is-live-match');
 
-    // Cache user's full roster so bench strip stays populated even before snapshot includes bench
-    try {
-      const rData = await ctx.getRosterData();
-      userBenchList = [...(rData.starters || []), ...(rData.bench || [])].map(normalizePlayer);
-    } catch {
-      userBenchList = [];
+    const current = ctx.isCurrent();
+    userBenchList = [];
+    if (!opts.initialSnapshot?.homeBench) {
+      ctx.getRosterData().then((data) => {
+        if (current()) userBenchList = [...(data.starters || []), ...(data.bench || [])];
+      }).catch(() => {});
     }
 
     buildShell();
@@ -902,37 +1085,22 @@ export function createLiveMatchView(root, ctx) {
     // Sync initial plate button active state
     root.querySelectorAll('[data-plate]').forEach((b) => b.classList.toggle('active', b.dataset.plate === plateMode));
 
-    // Mount 3D LNSY Campus + 4-Plate Risograph Renderer
-    try {
-      renderer = new MatchRenderer3D({
-        container: dom.canvasHost,
-        venueId: opts.venueId || 'lnsy_j_east',
-        plateMode,
-        risograph,
-        cameraMode,
-        onFrame: handleRendererFrame,
-      });
-      await renderer.init();
-    } catch (err) {
-      console.error('[LiveMatch] MatchRenderer3D init error:', err);
-      dom.canvasHost.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--accent);font:400 22px var(--font-display);">3D 球场初始化提示: ${escapeHtml(err.message)}</div>`;
-    }
+    if (opts.initialSnapshot) applySnapshotToHud(opts.initialSnapshot);
 
-    if (opts.initialSnapshot) {
-      applySnapshotToHud(opts.initialSnapshot);
-      applySnapshotToRenderer(opts.initialSnapshot);
-    }
-
-    // Connect Live 10Hz Match WebSocket
+    // Start receiving snapshots while the GPU initializes.
     socket = connectMatchSocket(matchId, {
       onSnapshot(snap) {
+        if (!current()) return;
         applySnapshotToHud(snap);
         applySnapshotToRenderer(snap);
       },
       onCallout(ev) {
+        if (!current()) return;
+        const entry = logEvent(ev);
+        if (!ev.score || ev.clock == null) pendingCallouts.push({ entry, payload: ev });
         show3TierCallout(ev);
         pushPbpLine(ev.side || 'home', ev.category || '战况', ev.headline || ev.detail || '');
-        if (ev.popText) {
+        if (ev.popText && ev.category !== 'score') {
           spawnWorldOnoBurst(ev.popText, ev.worldPos, ev.popColor === 'red' || ev.side === 'away');
         }
         if (ev.speech?.playerId && ev.speech?.text) {
@@ -944,15 +1112,31 @@ export function createLiveMatchView(root, ctx) {
         }
       },
       onCutin(ev) {
+        if (!current()) return;
+        logEvent({ ...ev, type: 'skill', headline: ev.skillName || '王牌觉醒' });
         showSkillCutin(ev);
         pushPbpLine(ev.side || 'home', '觉醒', `${ev.playerName || ''} 发动【${ev.skillName || '王牌技能'}】`);
       },
       onDareOffer(ev) {
+        if (!current()) return;
         ctx.openDareModal(ev, (accept) => {
           socket?.resolveDare(ev.dareId || ev.id, accept);
         });
       },
       onShotEvent(ev) {
+        if (!current()) return;
+        rememberShot(ev);
+        const last = events[events.length - 1];
+        const score = { ...latestSnap?.score };
+        if (ev.made && ev.side && score[ev.side] != null) score[ev.side] += Number(ev.points || 0);
+        if (ev.made && last?.category === 'score' && last.playerId === ev.playerId) {
+          Object.assign(last, { xPts: ev.xPts, clock: ev.clock ?? last.clock, score: ev.score ?? score });
+          const pending = pendingCallouts[pendingCallouts.length - 1];
+          if (pending?.entry === last) pendingCallouts.pop();
+          eventsChanged = true;
+        } else {
+          logEvent({ ...ev, score: ev.score ?? score, headline: ev.made ? `命中 +${ev.points}` : '投篮未中' });
+        }
         renderer?.triggerShotVfx(ev);
         if (ev.made) {
           const ono = ev.buzzerBeater
@@ -966,13 +1150,53 @@ export function createLiveMatchView(root, ctx) {
         }
       },
       onFinal(ev) {
-        showFinalPoster(ev);
+        if (current()) showFinalPoster(ev);
       },
     });
+
+    let instance;
+    try {
+      instance = new MatchRenderer3D({
+        container: dom.canvasHost,
+        venueId: opts.venueId || 'lnsy_j_east',
+        plateMode,
+        risograph,
+        cameraMode,
+        onFrame: handleRendererFrame,
+      });
+      await instance.init();
+      if (!current()) {
+        instance.dispose();
+        return;
+      }
+      renderer = instance;
+      renderer.setCameraMode(cameraMode);
+      renderer.setPlateMode(plateMode);
+      renderer.setRisograph(risograph);
+      applySnapshotToRenderer(latestSnap);
+    } catch (err) {
+      instance?.dispose();
+      if (!current()) return;
+      renderer = null;
+      console.error('[LiveMatch] MatchRenderer3D init error:', err);
+      dom.canvasHost.innerHTML = `<div class="hud-render-error">3D 球场初始化失败 · ${escapeHtml(err.message)}</div>`;
+    }
   }
 
   function unmount() {
     document.body.classList.remove('is-live-match');
+    window.removeEventListener('resize', invalidateRects);
+    clearTimeout(drawerTimer);
+    drawerTimer = null;
+    contacts.clear();
+    shots.clear();
+    lastSnapshotShot = null;
+    snapById.clear();
+    events.length = pendingCallouts.length = 0;
+    eventsChanged = false;
+    ctx.closeDareModal();
+    latestSnap = null;
+    matchId = null;
     if (calloutTimer) {
       clearTimeout(calloutTimer);
       calloutTimer = null;
@@ -996,7 +1220,8 @@ export function createLiveMatchView(root, ctx) {
       }
       renderer = null;
     }
-    root.innerHTML = '';
+    root.replaceChildren();
+    dom = {};
   }
 
   return {

@@ -522,7 +522,6 @@ export function createTradeView(root, ctx) {
           if (res?.success !== false) {
             clearPackage();
             market = await api.getTradeMarket();
-            ctx.invalidateRoster();
             ctx.refreshLeagueState().catch(() => {});
             showStamp('approved', '交易达成!!');
             triggerComicPop('重磅官宣 · 交易生效!!', rect);
@@ -550,7 +549,6 @@ export function createTradeView(root, ctx) {
             });
             waiveTargetId = '';
             market = await api.getTradeMarket();
-            ctx.invalidateRoster();
             ctx.refreshLeagueState().catch(() => {});
             triggerComicPop('自由球员签约成功!!', rect);
             render();
@@ -564,10 +562,12 @@ export function createTradeView(root, ctx) {
 
   async function mount() {
     try {
-      market = await api.getTradeMarket();
-      const others = getOtherTeams();
-      if (!partnerId && others.length) partnerId = others[0].id;
-      render();
+      await ctx.watch(['market'], (data) => {
+        market = data;
+        const others = getOtherTeams();
+        if (!partnerId && others.length) partnerId = others[0].id;
+        render();
+      });
     } catch (err) {
       root.innerHTML = `<div class="ink-dock comic-status-card"><h2 class="display" style="color:var(--accent);">加载交易市场失败</h2><p>${escapeHtml(err.message)}</p></div>`;
     }

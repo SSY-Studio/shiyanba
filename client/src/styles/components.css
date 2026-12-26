@@ -781,7 +781,7 @@
   font: 400 clamp(24px, 2.7vw, 38px)/0.92 var(--font-display);
   color: #fff3da;
   transform: matrix(1, -0.045, -0.06, 1, 0, 0);
-  text-shadow: 2px 3px 0 #101a2b, 4px 5px 0 rgba(16, 26, 43, 0.65);
+  text-shadow: 2px 3px 0 var(--ink), 4px 5px 0 rgba(13, 20, 48, 0.65);
   white-space: nowrap;
   overflow: hidden;
 }
@@ -863,7 +863,7 @@
   transform: rotate(-4.3deg);
   text-align: center;
   min-width: 54px;
-  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.55);
+  box-shadow: 4px 4px 0 var(--ink-deep);
 }
 
 .card-ovr-spacer {

@@ -34,75 +34,117 @@ async function request(path, options = {}) {
   return data;
 }
 
+const cache = new Map();
+const inflight = new Map();
+const urls = {
+  league: API_ENDPOINTS.LEAGUE_STATE,
+  roster: API_ENDPOINTS.ROSTER_GET,
+  market: API_ENDPOINTS.TRADE_MARKET,
+  history: API_ENDPOINTS.MATCH_LIST,
+  report: (id) => API_ENDPOINTS.MATCH_REPORT.replace(':matchId', encodeURIComponent(id)),
+  scout: (id) => API_ENDPOINTS.SCOUT_OPPONENT.replace(':teamId', encodeURIComponent(id)),
+};
+
+function invalidate(...keys) {
+  if (!keys.length) {
+    cache.clear();
+    inflight.clear();
+  }
+  for (const key of keys) {
+    cache.delete(key);
+    inflight.delete(key);
+  }
+}
+
+function get(url, { force = false, maxAgeMs = 15000 } = {}) {
+  const hit = cache.get(url);
+  if (!force && hit && Date.now() - hit.ts < maxAgeMs) return Promise.resolve(hit.data);
+  if (inflight.has(url)) return inflight.get(url);
+
+  const pending = request(url).then((data) => {
+    // A mutation can retire this GET while its response is still in transit.
+    if (inflight.get(url) === pending) cache.set(url, { data, ts: Date.now() });
+    return data;
+  }).finally(() => {
+    if (inflight.get(url) === pending) inflight.delete(url);
+  });
+  inflight.set(url, pending);
+  return pending;
+}
+
+function swr(url, onUpdate, { maxAgeMs = 0 } = {}) {
+  const hit = cache.get(url);
+  if (hit) {
+    onUpdate(hit.data);
+    if (Date.now() - hit.ts < maxAgeMs) return Promise.resolve(hit.data);
+  }
+  const refresh = get(url, { force: true }).then((data) => {
+    if (cache.get(url)?.data === data && (!hit || JSON.stringify(hit.data) !== JSON.stringify(data))) {
+      onUpdate(data);
+    }
+    return data;
+  });
+  if (!hit) return refresh;
+  refresh.catch(() => {}); // Keep a usable cached screen on transient network errors.
+  return Promise.resolve(hit.data);
+}
+
+async function post(url, body, keys) {
+  const data = await request(url, { method: 'POST', body: JSON.stringify(body) });
+  if (keys && data?.success !== false) invalidate(...keys);
+  return data;
+}
+
+const rosterKeys = [urls.roster, urls.league];
+const tradeKeys = [...rosterKeys, urls.market];
+const matchKeys = [urls.history, urls.league];
+
+export function nextOpponent(state) {
+  const game = state?.nextGame;
+  const uid = state?.userTeamId || 'crimson_flame';
+  return game?.opponent?.id || game?.opponentId ||
+    (game?.homeTeamId === uid ? game?.awayTeamId : game?.homeTeamId) ||
+    state?.teams?.find((team) => team.id !== uid)?.id;
+}
+
+const primary = {
+  lobby: [urls.league], tactics: [urls.roster], cards: [urls.roster],
+  trade: [urls.market], pass: rosterKeys, prematch: rosterKeys, analytics: [urls.history],
+};
+
 export const api = {
-  // League & Season
-  getLeagueState() {
-    return request(API_ENDPOINTS.LEAGUE_STATE);
+  urls,
+  getCached: (endpoint) => cache.get(endpoint)?.data,
+  swr,
+  async prefetchView(viewId) {
+    const keys = primary[viewId] || [];
+    await Promise.all(keys.map((key) => get(key)));
+    if (viewId === 'prematch') {
+      const id = nextOpponent(cache.get(urls.league)?.data);
+      if (id) await get(urls.scout(id));
+    }
+    if (viewId === 'analytics') {
+      const history = cache.get(urls.history)?.data;
+      const first = (history?.matches || history)?.[0];
+      if (first) await get(urls.report(first.id ?? first.matchId));
+    }
   },
-  advanceDay() {
-    return request(API_ENDPOINTS.LEAGUE_ADVANCE_DAY, { method: 'POST', body: '{}' });
-  },
-  resetLeague() {
-    return request(API_ENDPOINTS.LEAGUE_RESET, { method: 'POST', body: '{}' });
-  },
-
-  // Roster & Tactics
-  getRoster() {
-    return request(API_ENDPOINTS.ROSTER_GET);
-  },
-  updateLineup(starterIds) {
-    return request(API_ENDPOINTS.ROSTER_LINEUP, {
-      method: 'POST',
-      body: JSON.stringify({ starterIds }),
-    });
-  },
-  updateTactics(tactics) {
-    return request(API_ENDPOINTS.ROSTER_TACTICS, {
-      method: 'POST',
-      body: JSON.stringify(tactics),
-    });
-  },
-  scoutOpponent(teamId) {
-    const url = API_ENDPOINTS.SCOUT_OPPONENT.replace(':teamId', encodeURIComponent(teamId));
-    return request(url);
-  },
-
-  // Trade Machine & Free Agency
-  getTradeMarket() {
-    return request(API_ENDPOINTS.TRADE_MARKET);
-  },
-  evaluateTrade(payload) {
-    return request(API_ENDPOINTS.TRADE_EVALUATE, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
-  executeTrade(payload) {
-    return request(API_ENDPOINTS.TRADE_EXECUTE, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
-  signFreeAgent(payload) {
-    return request(API_ENDPOINTS.FREE_AGENT_SIGN, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
-
-  // Live Match & Post-Game Broadcast Report
-  startMatch(payload = {}) {
-    return request(API_ENDPOINTS.MATCH_START, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
-  getMatchReport(matchId) {
-    const url = API_ENDPOINTS.MATCH_REPORT.replace(':matchId', encodeURIComponent(matchId));
-    return request(url);
-  },
-  getMatchHistory() {
-    return request(API_ENDPOINTS.MATCH_LIST);
+  getLeagueState: (options) => get(urls.league, options),
+  getRoster: (options) => get(urls.roster, options),
+  getTradeMarket: (options) => get(urls.market, options),
+  getMatchHistory: (options) => get(urls.history, options),
+  scoutOpponent: (id, options) => get(urls.scout(id), options),
+  getMatchReport: (id, options) => get(urls.report(id), options),
+  advanceDay: () => post(API_ENDPOINTS.LEAGUE_ADVANCE_DAY, {}, []),
+  resetLeague: () => post(API_ENDPOINTS.LEAGUE_RESET, {}, []),
+  updateLineup: (starterIds) => post(API_ENDPOINTS.ROSTER_LINEUP, { starterIds }, rosterKeys),
+  updateTactics: (tactics) => post(API_ENDPOINTS.ROSTER_TACTICS, tactics, rosterKeys),
+  evaluateTrade: (payload) => post(API_ENDPOINTS.TRADE_EVALUATE, payload),
+  executeTrade: (payload) => post(API_ENDPOINTS.TRADE_EXECUTE, payload, tradeKeys),
+  signFreeAgent: (payload) => post(API_ENDPOINTS.FREE_AGENT_SIGN, payload, tradeKeys),
+  startMatch: (payload = {}) => post(API_ENDPOINTS.MATCH_START, payload, matchKeys),
+  invalidateMatchCaches(id) {
+    invalidate(...matchKeys, urls.roster, urls.market, ...(id ? [urls.report(id)] : []));
   },
 };
 

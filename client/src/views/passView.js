@@ -9,9 +9,8 @@ import { escapeHtml, normalizeTeam, triggerComicPop } from './helpers.js';
 export function createPassView(root, ctx) {
   let resetting = false;
 
-  async function render() {
-    const state = ctx.getLeagueState() || (await ctx.refreshLeagueState());
-    const roster = await ctx.getRosterData();
+  function render(state, roster) {
+    const current = ctx.isCurrent();
     const userTeamId = state.userTeamId || 'crimson_flame';
     const teamRaw = (state.teams || []).find((t) => t.id === userTeamId) || roster?.team;
     const team = normalizeTeam(teamRaw) || {
@@ -79,7 +78,7 @@ export function createPassView(root, ctx) {
 
           <div class="pass-eyecatch-footer">
             <div class="eyecatch-strip">
-              <img src="/assets/coach-eyecatch.jpg" alt="林战主帅眼神横条特写" />
+              <img src="/assets/coach-eyecatch.webp" alt="林战主帅眼神横条特写" />
             </div>
           </div>
         </div>
@@ -168,9 +167,8 @@ export function createPassView(root, ctx) {
             venueId,
             plateMode: LNSY_VENUES[venueId]?.defaultPlate || 'dusk',
           });
-          ctx.invalidateRoster();
           triggerComicPop(`主场已切换: ${LNSY_VENUES[venueId].siteKey}`, rect);
-          render();
+          if (current()) await mount();
         } catch (err) {
           triggerComicPop(err.message, rect, 'red');
         }
@@ -189,25 +187,24 @@ export function createPassView(root, ctx) {
       if (resetting) return;
       const rect = ev.currentTarget.getBoundingClientRect();
       resetting = true;
-      render();
+      render(state, roster);
       try {
         const fresh = await api.resetLeague();
         resetting = false;
         ctx.setLeagueState(fresh);
-        ctx.invalidateRoster();
         triggerComicPop('全新赛季已重置!!', rect);
-        render();
+        if (current()) await mount();
       } catch (err) {
         resetting = false;
         triggerComicPop(`重置失败: ${err.message}`, rect, 'red');
-        render();
+        if (current()) render(state, roster);
       }
     });
   }
 
   async function mount() {
     try {
-      await render();
+      await ctx.watch(['league', 'roster'], render);
     } catch (err) {
       root.innerHTML = `<div class="ink-dock comic-status-card"><h2 class="display" style="color:var(--accent);">加载执教档案失败</h2><p>${escapeHtml(err.message)}</p></div>`;
     }

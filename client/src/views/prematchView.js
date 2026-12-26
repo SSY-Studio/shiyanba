@@ -3,6 +3,7 @@
 // Implements comic-poster-ui/references/match-stage-and-hud.md Section 2
 // ============================================================================
 
+import '../styles/match-hud.css';
 import {
   POSITIONS,
   OFFENSIVE_PLAYS,
@@ -10,7 +11,7 @@ import {
   INTENSITY_LEVELS,
   LNSY_VENUES,
 } from '@shared/basketball-constants.js';
-import { api } from '../api/client.js';
+import { api, nextOpponent } from '../api/client.js';
 import {
   escapeHtml,
   normalizePlayer,
@@ -110,13 +111,17 @@ export function createPrematchView(root, ctx) {
     );
   }
 
-  async function loadScout(tid) {
-    opponentId = tid;
-    try {
-      scoutData = await api.scoutOpponent(tid);
-    } catch {
-      scoutData = null;
-    }
+  function loadScout(id) {
+    const current = ctx.isCurrent();
+    opponentId = id;
+    scoutData = null;
+    if (!api.getCached(api.urls.scout(id))) renderStep1Duel();
+    api.swr(api.urls.scout(id), (data) => {
+      if (!current() || opponentId !== id || launching) return;
+      scoutData = data;
+      if (step === 1) renderStep1Duel();
+      else renderStep2Setup();
+    }).catch(() => {}); // The VS screen also works without the optional scout sheet.
   }
 
   function renderStep1Duel() {
@@ -171,7 +176,7 @@ export function createPrematchView(root, ctx) {
 
         <!-- Sliding Cel-Shaded Graphics with Alternating Sway -->
         <div class="duel-graphic-left">
-          <img src="/assets/player-pg.png" alt="${escapeHtml(home.nameCn)} 王牌 #7 陆燃" />
+          <img src="/assets/player-pg.webp" alt="${escapeHtml(home.nameCn)} 王牌 #7 陆燃" />
         </div>
         <div class="duel-graphic-right">
           ${renderJerseyCrestSVG(awayAce, away.primaryColor)}
@@ -231,9 +236,8 @@ export function createPrematchView(root, ctx) {
       </div>
     `;
 
-    root.querySelector('#duel-opp-select')?.addEventListener('change', async (ev) => {
-      await loadScout(ev.target.value);
-      renderStep1Duel();
+    root.querySelector('#duel-opp-select')?.addEventListener('change', (ev) => {
+      loadScout(ev.target.value);
     });
 
     root.querySelectorAll('[data-duel-venue]').forEach((btn) => {
@@ -565,25 +569,24 @@ export function createPrematchView(root, ctx) {
 
     root.querySelector('#pm-tipoff-btn')?.addEventListener('click', async (ev) => {
       if (launching) return;
+      const current = ctx.isCurrent({ cancelOnNavigate: true });
       launching = true;
       const rect = ev.currentTarget.getBoundingClientRect();
       renderStep2Setup();
       try {
         // Persist latest lineup & tactics before tip-off
         await Promise.all([
-          api.updateLineup(starters.map((p) => p.id)).catch(() => {}),
-          api
-            .updateTactics({
-              offensePlay: tactics.offensePlay,
-              defenseScheme: tactics.defenseScheme,
-              intensity: Number(tactics.intensity),
-              venueId: tactics.venueId,
-              plateMode: tactics.plateMode,
-            })
-            .catch(() => {}),
+          api.updateLineup(starters.map((p) => p.id)),
+          api.updateTactics({
+            offensePlay: tactics.offensePlay,
+            defenseScheme: tactics.defenseScheme,
+            intensity: Number(tactics.intensity),
+            venueId: tactics.venueId,
+            plateMode: tactics.plateMode,
+          }),
         ]);
-        ctx.invalidateRoster();
 
+        if (!current()) return;
         const res = await api.startMatch({
           awayTeamId: away.id,
           venueId: tactics.venueId,
@@ -591,6 +594,7 @@ export function createPrematchView(root, ctx) {
           speed: 1,
         });
 
+        if (!current()) return;
         launching = false;
         stopTimer();
         ctx.launchLiveMatch({
@@ -602,6 +606,7 @@ export function createPrematchView(root, ctx) {
           awayTeam: away,
         });
       } catch (err) {
+        if (!current()) return;
         launching = false;
         triggerComicPop(`开赛失败: ${err.message}`, rect, 'red');
         renderStep2Setup();
@@ -616,33 +621,24 @@ export function createPrematchView(root, ctx) {
     selectedBenchId = null;
 
     try {
-      const [state, rData] = await Promise.all([
-        ctx.getLeagueState() ? Promise.resolve(ctx.getLeagueState()) : ctx.refreshLeagueState(),
-        ctx.getRosterData(true),
-      ]);
-      rosterData = rData;
-      starters = (rData.starters || []).map(normalizePlayer).slice(0, 5);
-      bench = (rData.bench || []).map(normalizePlayer);
-      const t = rData.tactics || {};
-      tactics = {
-        offensePlay: t.offensePlay || t.offense_play || tactics.offensePlay,
-        defenseScheme: t.defenseScheme || t.defense_scheme || tactics.defenseScheme,
-        intensity: Number(t.intensity ?? tactics.intensity ?? 4),
-        venueId: t.venueId || t.venue_id || tactics.venueId,
-        plateMode: t.plateMode || t.plate_mode || tactics.plateMode,
-      };
-
-      const uid = state.userTeamId || 'crimson_flame';
-      const defaultOpp =
-        preferredOpponentId ||
-        state.nextGame?.opponent?.id ||
-        state.nextGame?.opponentId ||
-        (state.nextGame?.homeTeamId === uid ? state.nextGame?.awayTeamId : state.nextGame?.homeTeamId) ||
-        (state.teams || []).find((x) => x.id !== uid)?.id ||
-        'ryonan_knights';
-
-      await loadScout(defaultOpp);
-      renderStep1Duel();
+      ctx.prefetch('live');
+      opponentId = null;
+      await ctx.watch(['league', 'roster'], (state, rData) => {
+        if (step !== 1 || launching) return;
+        rosterData = rData;
+        starters = (rData.starters || []).map(normalizePlayer).slice(0, 5);
+        bench = (rData.bench || []).map(normalizePlayer);
+        const t = rData.tactics || {};
+        tactics = {
+          offensePlay: t.offensePlay || t.offense_play || tactics.offensePlay,
+          defenseScheme: t.defenseScheme || t.defense_scheme || tactics.defenseScheme,
+          intensity: Number(t.intensity ?? tactics.intensity ?? 4),
+          venueId: t.venueId || t.venue_id || tactics.venueId,
+          plateMode: t.plateMode || t.plate_mode || tactics.plateMode,
+        };
+        if (opponentId) renderStep1Duel();
+        else loadScout(preferredOpponentId || nextOpponent(state) || 'ryonan_knights');
+      });
     } catch (err) {
       root.innerHTML = `<div class="ink-dock comic-status-card"><h2 class="display" style="color:var(--accent);">加载赛前对决失败</h2><p>${escapeHtml(err.message)}</p></div>`;
     }

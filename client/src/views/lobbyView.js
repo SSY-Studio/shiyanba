@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { api } from '../api/client.js';
-import { escapeHtml, normalizeTeam, triggerComicCutin, triggerComicPop } from './helpers.js';
+import { escapeHtml, normalizeTeam, triggerComicCutin, triggerComicPop } from './coreHelpers.js';
 
 function mountParallaxStage({ wordmarkEl, heroEl, propEl, heroTilt = -2.4 }) {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -134,11 +134,11 @@ export function createLobbyView(root, ctx) {
           </div>
 
           <div id="lobby-layer-hero" class="stage-layer-hero">
-            <img src="/assets/coach-hero.png" alt="赤焰飓风主教练 林战" />
+            <img src="/assets/coach-hero.webp" fetchpriority="high" alt="赤焰飓风主教练 林战" />
           </div>
 
           <div id="lobby-layer-prop" class="stage-layer-prop">
-            <img src="/assets/prop-ball.png" alt="赛璐璐篮球" />
+            <img src="/assets/prop-ball.webp" alt="赛璐璐篮球" />
           </div>
 
           <div class="stage-callout-sticker">
@@ -259,6 +259,7 @@ export function createLobbyView(root, ctx) {
       heroTilt: -2.4,
     });
 
+    ctx.warmOnIntent(root.querySelector('#lobby-prematch-btn'), 'prematch');
     root.querySelector('#lobby-prematch-btn')?.addEventListener('click', () => {
       ctx.openPrematch(oppTeam.id);
     });
@@ -269,6 +270,7 @@ export function createLobbyView(root, ctx) {
 
     root.querySelector('#lobby-advance-btn')?.addEventListener('click', async (ev) => {
       if (advancing) return;
+      const current = ctx.isCurrent();
       advancing = true;
       const rect = ev.currentTarget.getBoundingClientRect();
       render(state);
@@ -277,19 +279,18 @@ export function createLobbyView(root, ctx) {
         advancing = false;
         ctx.setLeagueState(updated);
         triggerComicPop(`DAY ${updated.day ?? dayNum + 1} 推进完成!!`, rect);
-        render(updated);
+        if (current()) render(updated);
       } catch (err) {
         advancing = false;
         triggerComicPop(`推进失败: ${err.message}`, rect, 'red');
-        render(state);
+        if (current()) render(state);
       }
     });
   }
 
   async function mount() {
     try {
-      const state = ctx.getLeagueState() || (await ctx.refreshLeagueState());
-      render(state);
+      await ctx.watch(['league'], render);
     } catch (err) {
       root.innerHTML = `
         <div class="ink-dock comic-status-card">

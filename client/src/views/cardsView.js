@@ -94,7 +94,7 @@ export function mountInspectModal(modalEl) {
     triggerComicCutin({
       mainText: `王牌觉醒 · ${activePlayer.trait}!!`,
       kickerText: `${activePlayer.nameEn} #${activePlayer.num} // ${activePlayer.traitEn}`,
-      art: activePlayer.art || '/assets/coach-eyecatch.jpg',
+      art: activePlayer.art || '/assets/coach-eyecatch.webp',
       side: 'home',
     });
   });
@@ -178,10 +178,11 @@ export function createCardsView(root, ctx) {
 
   async function mount() {
     try {
-      const data = await ctx.getRosterData(true);
-      starters = (data.starters || []).map(normalizePlayer);
-      bench = (data.bench || []).map(normalizePlayer);
-      render();
+      await ctx.watch(['roster'], (data) => {
+        starters = (data.starters || []).map(normalizePlayer);
+        bench = (data.bench || []).map(normalizePlayer);
+        render();
+      });
     } catch (err) {
       root.innerHTML = `<div class="ink-dock comic-status-card"><h2 class="display" style="color:var(--accent);">加载卡库失败</h2><p>${escapeHtml(err.message)}</p></div>`;
     }

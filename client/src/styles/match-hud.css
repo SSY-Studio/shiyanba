@@ -354,6 +354,18 @@
   user-select: none;
 }
 
+.live-stage-root [hidden] { display: none !important; }
+.hud-render-error {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  max-width: min(320px, 48vw);
+  padding: 12px;
+  color: var(--paper);
+  background: var(--ink);
+  border-left: 4px solid var(--red);
+}
+
 .live-canvas-host {
   position: absolute;
   inset: 0;
@@ -431,7 +443,9 @@
 /* Pointer Speech Callout ("球在这儿!") */
 .world-speech {
   position: absolute;
-  transform: translate(-50%, -125%);
+  left: 0;
+  top: 0;
+  will-change: transform;
   background: var(--accent);
   color: var(--ink);
   border: 3px solid var(--ink);
@@ -459,8 +473,8 @@
 }
 
 @keyframes speechPop {
-  0% { transform: translate(-50%, -100%) scale(0.4); opacity: 0; }
-  100% { transform: translate(-50%, -125%) scale(1); opacity: 1; }
+  from { scale: 0.4; opacity: 0; }
+  to { scale: 1; opacity: 1; }
 }
 
 /* Jagged Inline SVG Comic Onomatopoeia Burst */
@@ -665,6 +679,29 @@
   transition: width 0.25s linear;
 }
 
+.hud-phase {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  border: 2px solid var(--ink);
+  border-radius: 20px;
+  padding: 3px 10px 3px 3px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 400 14px/1.2 var(--font-display);
+}
+.hud-phase b {
+  border-radius: 14px;
+  padding: 3px 8px;
+  background: var(--accent);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+.hud-phase.is-screen { color: var(--ink); background: var(--accent); }
+.hud-phase.is-screen b { color: var(--accent); background: var(--ink); }
+
 /* Compact Scorer Pills & Play-by-Play Log Underneath Scoreboard */
 .hud-pbp-feed {
   display: flex;
@@ -702,28 +739,45 @@
   padding: 2px 5px;
 }
 
-/* ---- 3.2 Top-Right Minimal Toolbar + 244px Micro-Dotted Mini-Stats ---- */
+/* ---- 3.2 Broadcast toolbar & live match center ---- */
 .hud-top-right {
   position: absolute;
   top: 14px;
   right: 16px;
-  pointer-events: auto;
+  bottom: 204px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 24;
 }
 
 .hud-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  justify-content: flex-end;
+  gap: 3px;
+  flex: none;
+  max-width: calc(100vw - 565px);
   background: var(--ink);
-  border: 2.5px solid var(--paper);
-  border-radius: 999px;
+  border: 2px solid var(--paper);
+  border-radius: 18px;
   padding: 4px 6px;
-  box-shadow: 4px 5px 0 rgba(9, 14, 36, 0.68);
+  box-shadow: 4px 5px 0 var(--ink-deep);
+  pointer-events: auto;
+}
+.hud-perf-badge {
+  display: inline-block;
+  min-width: 84px;
+  background: var(--ink-deep);
+  color: var(--ink-muted);
+  border: 1px solid var(--ink-hover);
+  border-radius: 8px;
+  font: 600 12px/20px var(--font-num);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 .hud-tool-sep {
@@ -738,7 +792,7 @@
   color: var(--ink);
   border: 2px solid var(--ink);
   border-radius: 999px;
-  padding: 4px 9px;
+  padding: 5px 7px;
   font: 400 12.5px/1 var(--font-display);
   transition: background-color 0.12s, transform 0.1s;
   white-space: nowrap;
@@ -759,20 +813,56 @@
   color: var(--paper);
 }
 
-/* 244px Micro-Dotted Live Mini-Stats Drawer */
+/* Level, micro-dotted surfaces. Only the active panel scrolls. */
 .hud-ministats {
-  width: 244px;
+  width: 260px;
+  min-height: 0;
   background:
     radial-gradient(rgba(251, 240, 217, 0.09) 1px, transparent 1.3px) 0 0 / 7px 7px,
     var(--ink);
-  border: 2.5px solid var(--paper);
-  box-shadow: 4px 5px 0 rgba(9, 14, 36, 0.72);
-  padding: 10px 11px;
+  border: 2px solid var(--paper);
+  box-shadow: 4px 5px 0 var(--ink-deep);
   color: var(--paper);
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  transition: width 220ms ease-out, opacity 55ms linear;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-muted) var(--ink-deep);
 }
-
-.hud-ministats.is-collapsed {
-  display: none;
+.hud-ministats.is-collapsed, .ms-expanded, .is-expanded > .ms-compact { display: none; }
+.hud-ministats.is-expanded {
+  width: 440px;
+  flex: 1;
+  overflow: hidden;
+}
+.ms-compact { padding: 9px 12px 12px; }
+.ms-compact .hud-act-btn { width: 100%; margin-top: 4px; }
+#ms-expand { background: var(--accent); }
+.ms-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font: 400 17px/1 var(--font-display);
+}
+.ms-title b { font-weight: 400; }
+.ms-title small { font: 600 12px var(--font-num); color: var(--accent); margin-left: 4px; }
+.ms-xpts { margin: 10px 0 8px; }
+.ms-compact .ms-tug-top { font-size: 14px; }
+.ms-compact .ms-tug-top b { font-weight: 600; }
+.ms-compact .pro-split { height: 8px; }
+.is-expanded > .ms-expanded { display: flex; flex-direction: column; height: 100%; }
+.ms-expanded .ms-title { padding: 10px 12px; margin: 0; }
+.ms-expanded .bc-tabs { flex: none; padding: 0 8px; gap: 0; }
+.ms-expanded .bc-tab { flex: 1; padding: 10px 3px; font-size: 15px; }
+.pro-live-body {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 12px;
+  flex: 1;
 }
 
 .ms-poss-pill {
@@ -784,17 +874,15 @@
   font: 600 11px/14px var(--font-num);
 }
 
+.ms-poss-a, .ms-poss-b { white-space: nowrap; overflow: hidden; text-align: center; }
 .ms-poss-a {
   background: var(--red);
   color: var(--paper);
-  padding-left: 5px;
 }
 
 .ms-poss-b {
-  background: var(--blue);
-  color: var(--paper);
-  text-align: right;
-  padding-right: 5px;
+  background: var(--dv-team-a);
+  color: var(--ink);
 }
 
 .ms-tug {
@@ -820,12 +908,13 @@
 }
 
 .ms-tug-a {
-  background: var(--dv-team-a);
+  background: var(--red);
   border-right: 1.5px solid var(--ink);
 }
 
 .ms-tug-b {
-  background: var(--dv-team-b);
+  flex: 1;
+  background: var(--dv-team-a);
 }
 
 .ms-footer-meta {
@@ -895,8 +984,8 @@
 /* Skill Pre-Cast Edge Cut-In Banner (Top-Right Edge) */
 .hud-skill-cutin {
   position: absolute;
-  top: 64px;
-  right: 274px;
+  top: 94px;
+  right: 284px;
   z-index: 26;
   pointer-events: none;
   width: min(360px, 44vw);
@@ -904,8 +993,14 @@
   animation: skillSlideIn 0.34s var(--ease-slam) both;
 }
 
+.live-hud-layer[data-drawer="expanded"] .hud-skill-cutin {
+  right: 468px;
+  width: min(360px, 100vw - 490px);
+}
+.live-hud-layer[data-drawer="collapsed"] .hud-skill-cutin { right: 24px; }
+
 @keyframes skillSlideIn {
-  0% { transform: translateX(64px) skew(-6deg); opacity: 0; }
+  0% { transform: translateX(-40px) skew(-6deg); opacity: 0; }
   100% { transform: skew(-4deg); opacity: 1; }
 }
 
@@ -1170,7 +1265,7 @@
 
 /* Bench Cards: Muted Steel-Blue (#c9d8f1) */
 .hud-player-card.is-bench {
-  width: 78px;
+  width: 84px;
   background: var(--bench-steel);
   border-color: var(--ink);
   padding: 4px 5px 5px;
@@ -1186,9 +1281,20 @@
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 4px;
+  gap: 1px;
 }
 
+.hud-card-head .rating-pill {
+  height: 17px;
+  min-width: 24px;
+  padding: 0 3px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.hud-card-head .rating-pill.star { font-size: 11px; padding: 0 1px; }
+.hud-player-card.is-bench .hud-card-pts { display: none; }
 .hud-card-num {
   font: 600 18px/0.9 var(--font-num);
   color: var(--blue);
@@ -1241,7 +1347,7 @@
 .hud-mood-badge {
   position: absolute;
   top: -9px;
-  right: -8px;
+  right: -9px;
   width: 21px;
   height: 21px;
   border-radius: 50%;
@@ -1329,18 +1435,120 @@
   }
 }
 
-@media (max-width: 760px) {
-  .hud-coach-console {
-    width: 264px;
+@media (max-width: 1120px) {
+  .hud-top-left { max-width: 425px; }
+  .hud-sb-team { padding-inline: 7px; gap: 4px; }
+  .hud-sb-name { font-size: 16px; }
+  .hud-sb-score-seg { padding-inline: 7px; gap: 3px; }
+  .hud-toolbar { max-width: calc(100vw - 464px); }
+  .hud-skill-cutin { top: 124px; }
+}
+
+/* Keep both substitution rows usable on portrait screens. */
+@media (max-width: 880px) {
+  .hud-top-left { top: 6px; left: 10px; max-width: calc(100vw - 20px); gap: 5px; }
+  .hud-scoreboard { height: 48px; }
+  .hud-sb-team { flex: 1; padding-inline: 5px; }
+  .hud-sb-twinbars { display: none; }
+  .hud-sb-name { font-size: clamp(11px, 3.5vw, 15px); }
+  .hud-sb-clock-seg { min-width: 68px; padding: 1px 4px 5px; }
+  .hud-sb-time { font-size: 17px; }
+  .hud-sb-num { min-width: 25px; font-size: 23px; }
+  .hud-sb-score-seg { padding-inline: 4px; }
+  .hud-sb-arrow { font-size: 10px; }
+  .hud-phase { margin-top: 47px; font-size: 12px; max-width: calc(100vw - 20px); }
+  .hud-pbp-feed { display: none; }
+  .hud-top-right { left: 8px; top: 60px; right: 8px; bottom: 272px; gap: 39px; }
+  .hud-toolbar {
+    width: 100%;
+    max-width: none;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
-  .hud-player-card {
-    width: 68px;
-    padding: 4px;
+  .hud-toolbar > * { flex-shrink: 0; }
+  .hud-ministats { max-height: min(30vh, 255px); }
+  .hud-ministats.is-expanded { width: min(440px, 100vw - 16px); max-height: none; }
+  .hud-ministats { transition: opacity 55ms linear; }
+  .hud-top-right:has(.is-expanded) { bottom: 10px; }
+  .hud-callout-stack { max-width: 46vw; left: 8px; top: 48%; }
+  .callout-t2 { font-size: 17px; }
+  .hud-bottom-right { bottom: 123px; right: 10px; gap: 10px; }
+  .hud-roster-row { gap: 4px; }
+  .hud-player-card, .hud-player-card.is-bench { width: min(84px, (100vw - 36px) / 5); padding: 3px; }
+  .hud-player-card.is-bench .hud-card-head, .hud-card-pts { display: none; }
+  .hud-card-num { font-size: 13px; }
+  .hud-card-pos { font-size: 10px; }
+  .hud-card-name { font-size: 12px; }
+  .hud-mood-badge { width: 16px; height: 16px; font-size: 9px; right: -6px; top: -10px; }
+  .hud-bottom-left { left: 8px; bottom: 6px; }
+  .hud-coach-console { width: min(380px, 100vw - 16px); padding: 5px; gap: 4px; }
+  .hud-formation-popover { width: min(316px, 100vw - 20px); max-height: calc(100vh - 214px); overflow: auto; }
+  .hud-bottom-left:has(.open) { z-index: 25; }
+  .hud-mini-select { min-width: 0; }
+  .hud-skill-cutin { top: 152px; width: min(320px, 100vw - 295px); }
+  .live-hud-layer[data-drawer="expanded"] .hud-skill-cutin { top: 152px; }
+}
+@media (max-width: 700px) {
+  .hud-sb-team { justify-content: center; }
+  .hud-top-left { width: calc(100vw - 20px); }
+  .hud-sb-name { overflow: hidden; text-overflow: ellipsis; }
+  .hud-sb-team { min-width: 0; }
+  .hud-ministats:not(.is-expanded) { max-height: 22vh; }
+  .ms-compact .ms-title { position: sticky; top: 0; z-index: 1; background: var(--ink); }
+  .hud-card-head .rating-pill { min-width: 20px; padding: 0 1px; font-size: 11px; }
+  .hud-card-head .rating-pill.star { font-size: 10px; }
+  .hud-callout-stack { top: 50%; }
+  .live-hud-layer[data-drawer] .hud-skill-cutin {
+    top: auto;
+    right: 12px;
+    bottom: 248px;
+    width: min(330px, 100vw - 24px);
   }
-  .hud-player-card.is-bench {
-    display: none;
+  /* In portrait the wide reader uses the remaining height beneath the cut-in. */
+  .live-hud-layer[data-drawer="expanded"] .hud-skill-cutin {
+    top: 143px;
+    bottom: auto;
+    max-height: 112px;
+    overflow: hidden;
   }
-  .hud-ministats {
-    width: 200px;
+  .live-hud-layer[data-drawer="expanded"]:has(.hud-skill-cutin) .hud-top-right {
+    gap: 164px;
   }
+  .skill-cutin-headshot { width: 52px; height: 45px; }
+  .skill-cutin-info { padding: 3px 6px; }
+  .hud-final-poster { padding: 16px; }
+}
+/* Keep both baskets in the portrait broadcast camera's field of view.
+   Projection and world labels share the exact same local coordinates. */
+@media (max-width: 700px) and (max-aspect-ratio: 3/4) {
+  .live-stage-root {
+    background: radial-gradient(#fbf0d910 1px, transparent 1.3px) 0 0 / 7px 7px, var(--ink-deep);
+    --court-height: min(98vw, 100% - 300px);
+  }
+  .live-canvas-host, .live-world-layer {
+    top: calc((100% - var(--court-height)) / 2 - 54px);
+    bottom: auto;
+    height: var(--court-height);
+  }
+  .live-canvas-host { box-shadow: 0 -3px 0 var(--ink), 0 3px 0 var(--ink); }
+  .hud-ministats:not(.is-expanded) { max-height: min(17vh, 135px); }
+  .hud-top-left { gap: 3px; }
+}
+@media (max-width: 380px) {
+  .hud-card-pos { display: none; }
+  .hud-act-btn { font-size: 12px; }
+}
+@media (max-height: 560px) {
+  .hud-top-right { bottom: 150px; }
+  .hud-top-right:has(.is-expanded) { bottom: 8px; }
+  .hud-final-overlay { overflow-y: auto; align-items: flex-start; }
+  .hud-formation-popover { overflow: auto; max-height: calc(100vh - 155px); }
+  .hud-pbp-feed { display: none; }
+}
+@media (min-width: 680px) and (max-width: 880px) and (max-height: 560px) {
+  .hud-bottom-right { bottom: 12px; }
+  .hud-player-card, .hud-player-card.is-bench { width: calc((100vw - 345px) / 5); }
+  .hud-coach-console { width: 300px; }
 }
