@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/index.js",
-    "start": "node src/index.js",
-    "test": "node --test tests/*.test.js"
+    "dev": "node --import ./src/sharedModules.js --watch src/index.js",
+    "start": "node --import ./src/sharedModules.js src/index.js",
+    "test": "node --import ./src/sharedModules.js --test tests/*.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
