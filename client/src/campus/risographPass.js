@@ -198,6 +198,7 @@ export const RisographPostShader = {
   uniforms: {
     tDiffuse: { value: null }, uTexel: { value: new THREE.Vector2(1, 1) },
     uTime: { value: 0 }, uFlash: { value: false },
+    uInkMode: { value: 0 }, uInkTone: { value: new THREE.Color(0xfbf0d9) }, uChromatic: { value: 0 },
     uInk: { value: new THREE.Color(0x0d1430) }, uPaper: { value: new THREE.Color(0xfbf0d9) },
   },
   vertexShader: `
@@ -210,8 +211,8 @@ export const RisographPostShader = {
     varying vec2 vUv;
     uniform sampler2D tDiffuse;
     uniform vec2 uTexel;
-    uniform vec3 uInk, uPaper;
-    uniform float uTime;
+    uniform vec3 uInk, uPaper, uInkTone;
+    uniform float uTime, uInkMode, uChromatic;
     uniform bool uFlash;
     const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
     float noiseAt(vec2 p) {
@@ -238,7 +239,7 @@ export const RisographPostShader = {
       vec3 gy = a + 2. * b + c - g - 2. * h - i;
       float edge = smoothstep(0.36, 1.75, sqrt(dot(gx,gx) + dot(gy,gy)));
       vec3 col = texture2D(tDiffuse, vUv).rgb;
-      vec3 offset = texture2D(tDiffuse, vUv + uTexel * vec2(1.6, -1.2)).rgb;
+      vec3 offset = texture2D(tDiffuse, vUv + uTexel * vec2(1.6, -1.2) * (1.0 + uChromatic * 4.5)).rgb;
       col = mix(col, offset, vec3(0.34, 0.13, 0.22));
       // Retain a bright core on chalk and net threads narrower than two pixels.
       float highlight = smoothstep(0.34, 0.83, dot(col, luma));
@@ -246,6 +247,10 @@ export const RisographPostShader = {
       float linen = noiseAt(px) + 0.3 * noiseAt(floor(px * vec2(0.19, 1.0)))
         + 0.3 * noiseAt(floor(px * vec2(1.0, 0.19))) - 0.8;
       col += linen * (col * 0.048 + 0.005) * vec3(1.0, 0.91, 0.75);
+      if (uInkMode > 0.5) {
+        float t = step(0.42, dot(col, luma));
+        col = mix(uInk, uInkTone, uInkMode > 1.5 ? 1.0 - t : t);
+      }
       if (uFlash) col = dot(col, luma) < 0.23 ? uPaper : uInk;
       gl_FragColor = vec4(col, 1.0);
       #include <colorspace_fragment>
@@ -305,9 +310,21 @@ export class RisographPipeline {
   setEnabled(enabled) {
     this.enabled = Boolean(enabled);
     this.renderer.toneMapping = this.enabled ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+    this.clear();
+    this.setPlateMode(this.plateMode);
+  }
+
+  setCinemaPost({ inkMode = 0, inkTone = 0xfbf0d9, chromatic = 0 } = {}) {
+    const u = this.post.uniforms;
+    u.uInkMode.value = inkMode;
+    u.uInkTone.value.set(inkTone);
+    u.uChromatic.value = THREE.MathUtils.clamp(chromatic, 0, 1.5);
+  }
+
+  clear() {
     this.flash = 0;
     this.post.uniforms.uFlash.value = false;
-    this.setPlateMode(this.plateMode);
+    this.setCinemaPost();
   }
 
   setCamera(camera) {

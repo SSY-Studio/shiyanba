@@ -1,8 +1,10 @@
 import * as T from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createLnsyArena } from './lnsyArena.js';
 import { mapSimToVenueWorld as world, getVenueRimWorld as rim } from './lnsyMapData.js';
 import { RisographPipeline, RISO_PLATES, createToonGradientMap } from './risographPass.js';
-import { PlayerRigManager, sticker } from './playerSkeleton3D.js';
+import { PlayerRigManager, sticker, preloadPlayerAssets } from './playerSkeleton3D.js';
+import { UltimateDirector3D } from './ultimateDirector3D.js';
 
 const { PI, sin, cos, max, min, abs } = Math, { clamp } = T.MathUtils;
 const gold = 0xffd34d, ink = 0x0d1430, paper = 0xfbf0d9;
@@ -97,10 +99,10 @@ function buildPool() {
   const decal = g => add(flat(g),basic(gold,floor));
   const dash = ring(.6,.062,64);
   dash.setIndex(Array.from(dash.index.array).filter((_,i)=>i%24<15));
-  const target = decal(dash), pick = decal(ring(.75,.052));
+  const target = decal(dash);
   const arrow = new T.Shape();
   arrow.moveTo(-.34,.83).lineTo(0,1.14).lineTo(.34,.83).lineTo(.34,.69).lineTo(0,.98).lineTo(-.34,.69);
-  pick.add(new T.Mesh(flat(new T.ShapeGeometry(arrow)),pick.material));
+  const pick = decal(mergeGeometries([ring(.75,.052),new T.ShapeGeometry(arrow)]));
   const lane = add(flat(new T.PlaneGeometry(.063,.29)),basic(gold,{...floor,transparent:true,opacity : .77,depthWrite:false}),64);
   const ripple = add(flat(ring(1,.089)),basic(gold,{ side:T.DoubleSide }));
   const star = new T.Shape();
@@ -116,7 +118,11 @@ function buildPool() {
   });
   const slips = add(new T.PlaneGeometry(.086,.145),basic(paper,{map:texture(false),side:T.DoubleSide}),88);
   slips.setColorAt(0,color);
+  const director = new UltimateDirector3D({ scene,camera,arena,pipe,rigs,ball,speedlines });
+  const liveCamera = camera.clone(), liveBall = new T.Vector3();
+  liveCamera.ball = liveBall;
   const p = { renderer,scene,camera,arena,pipe,rigs,speedlines,ball,shadow,target,pick,lane,hoops,bases,
+    director,liveCamera,liveBall,
     ripple,impacts,slips,focus:new T.Vector3(),from:new T.Vector3(),to:new T.Vector3() };
   p.lost = e => {
     e.preventDefault();
@@ -128,6 +134,7 @@ function buildPool() {
   renderer.domElement.addEventListener('webglcontextlost',p.lost);
   p.destroy = () => {
     renderer.domElement.removeEventListener('webglcontextlost',p.lost);
+    director.dispose();
     pipe.dispose();
     arena.dispose();
     rigs.dispose();
@@ -147,11 +154,12 @@ function buildPool() {
 }
 
 function clear(p) {
+  p.director.skip();
   p.slips.visible = p.target.visible = p.ripple.visible = p.lane.visible = p.pick.visible = false;
   for (const o of p.impacts) o.visible = false;
   p.speedlines.update(2);
   p.arena.triggerNetSwish(A,0);
-  p.pipe.flash = 0;
+  p.pipe.clear();
 }
 
 export class MatchRenderer3D {
@@ -164,7 +172,7 @@ export class MatchRenderer3D {
       if (!this.p) return;
       const { camera,pipe,speedlines } = this.p;
       const w = this.container.clientWidth || 2, h = this.container.clientHeight || 2;
-      camera.aspect = w/h;
+      this.p.liveCamera.aspect = camera.aspect = w/h;
       camera.updateProjectionMatrix();
       this.w = w;
       this.h = h;
@@ -184,17 +192,24 @@ export class MatchRenderer3D {
 
   async init() {
     if (this.p) return;
-    const start = performance.now(), warm = !!_pool;
+    const start = performance.now(), ticket = this.ticket = {};
+    await preloadPlayerAssets();
+    if (ticket!==this.ticket) return;
+    const warm = !!_pool;
     _pool?.owner?.dispose();
     const p = this.p = _pool ||= buildPool();
     const { renderer,scene,pipe,rigs,speedlines,ball } = p;
     p.owner = this;
+    p.director.setSoundMuted(this.soundMuted);
+    this.snapElapsed = this.travel = this.arc = 0;
     this.players = rigs.players;
     for (const player of this.players) player.reset();
     this.carrier = this.players[0];
     this.ball = { state:'dribble', x:-4,z:0 };
     this.phase = this.time = this.punch = this.shake = this.hit = this.hold = 0;
     this.sign = this.speed = 1;
+    this.fastSkip = false;
+    this.lastUltimateId = null;
     const host = this.container;
     if (getComputedStyle(host).position==='static') host.style.position = 'relative';
     for (const c of [renderer.domElement,speedlines.canvas]) {
@@ -219,10 +234,12 @@ export class MatchRenderer3D {
           o.frustumCulled = false;
         }
       });
+      for (const mesh of p.director.fx.all) mesh.visible = true;
       pipe.setEnabled(!this.risograph);
       pipe.render(0);
       pipe.setEnabled(this.risograph);
       pipe.render(0);
+      p.director.fx.hide();
       for (const o of culled) o.frustumCulled = true;
       clear(p);
     }
@@ -236,6 +253,7 @@ export class MatchRenderer3D {
   }
 
   dispose(opts={}) {
+    this.ticket = null;
     const p = this.p;
     if (p) {
       cancelAnimationFrame(this.raf);
@@ -245,7 +263,7 @@ export class MatchRenderer3D {
       p.renderer.domElement.remove();
       p.speedlines.canvas.remove();
       this.seen.clear();
-      this.snap = this.p = p.owner = this.players = this.carrier = null;
+      this.prevSnap = this.snap = this.p = p.owner = this.players = this.carrier = null;
     }
     if (opts?.hard && _pool && !_pool.owner) _pool.destroy();
   }
@@ -253,15 +271,19 @@ export class MatchRenderer3D {
   setVenue(id) {
     this.venueId = id;
     if (!this.p) return;
+    clear(this.p);
+    for (const player of this.players) player.resetMotion();
+    this.prevSnap = null;
     const v = this.venue = this.p.arena.getVenue(id), b = this.ball;
     this.venueId = v.id;
     world(v,b.x,b.y??1,b.z,this.p.ball.position);
+    this.p.liveBall.copy(this.p.ball.position);
     this.p.from.copy(this.p.ball.position);
     this.p.to.copy(this.p.from);
     this.tracking = false;
     this.cameraStep(0);
+    this.restoreCamera();
     if (this.snap) {
-      clear(this.p);
       this.hold = 0;
       this.indicators(this.snap.playContext);
     }
@@ -290,9 +312,13 @@ export class MatchRenderer3D {
     const p = this.p;
     if (!p || !s) return;
     const first = !this.snap, b = s.ball || this.ball, prev = this.ball;
+    this.prevSnap = this.snap;
+    this.snapElapsed = 0;
     this.snap = s;
     this.sign = s.possession==='away'?-1:1;
     this.speed = s.speed ?? 1;
+    this.fastSkip = this.speed>=4 || !!s.simToEnd || s.status==='final';
+    if (this.fastSkip) this.skipUltimateVfx();
     if (s.players) this.carrier = p.rigs.sync(s,b,first);
     else if (b.carrierId!=null) this.carrier = this.find(b.carrierId);
     for (const c of s.contacts || []) this.triggerContactVfx(c);
@@ -300,12 +326,17 @@ export class MatchRenderer3D {
     this.travel = 0;
     if (b.state==='dribble' && b.progress!=null) this.phase = b.progress;
     this.arc = b.state===prev.state ? 4*(b.arcHeight||0)*((b.progress||0)-(prev.progress||0))**2 : 0;
-    p.from.copy(p.ball.position);
+    p.from.copy(p.liveBall);
     world(this.venue,b.x??0,b.y??1,b.z??0,p.to);
     if (b.state==='shot' && (b.progress>=.999 || abs(abs(b.x)-12.425)<.01 && abs(b.z)<.01 && abs(b.y-3.05)<.01))
       rim(this.venue,b.targetX??b.x??this.sign,p.to);
     if (first) p.from.copy(p.to);
-    this.indicators(s.playContext);
+    // A reconnect may receive the in-flight snapshot without the original
+    // match:ultimate message. Never replay the same sequence after a skip.
+    const active = s.activeUltimate;
+    if (active?.ultEventId && active.ultEventId!==this.lastUltimateId && !this.fastSkip)
+      this.triggerUltimateVfx(active);
+    if (!this.isUltimateActive()) this.indicators(s.playContext);
   }
 
   indicators(play) {
@@ -335,14 +366,45 @@ export class MatchRenderer3D {
     lane.instanceMatrix.needsUpdate = true;
   }
 
+  triggerUltimateVfx(event,onPhaseChange) {
+    if (!this.p || this.fastSkip) {
+      onPhaseChange?.({ phase:'done',progress:1,skipped:true,event });
+      return false;
+    }
+    if (event?.ultEventId && event.ultEventId===this.p.director.event?.ultEventId) {
+      if (onPhaseChange) this.p.director.subscribe(onPhaseChange);
+      return true;
+    }
+    clear(this.p);
+    this.lastUltimateId = event?.ultEventId;
+    this.hold = this.shake = this.punch = 0;
+    const p = this.p;
+    return p.director.trigger(event,this.venue,state=>{
+      if (state.phase==='done' && this.p===p) {
+        this.restoreHoops = true;
+        this.cameraStep(0);
+        this.restoreCamera();
+        if (this.snap) this.indicators(this.snap.playContext);
+      }
+      onPhaseChange?.(state);
+    });
+  }
+
+  skipUltimateVfx() { this.p?.director.skip(); }
+  isUltimateActive() { return !!this.p?.director.isActive(); }
+  setSoundMuted(muted) {
+    this.soundMuted = !!muted;
+    this.p?.director.setSoundMuted(this.soundMuted);
+  }
+
   triggerContactVfx(c) {
-    if (!this.p || !c) return;
+    if (!this.p || !c || this.isUltimateActive()) return;
     if (c.id!=null) {
       if (this.seen.has(c.id)) return;
       this.seen.add(c.id);
       if (this.seen.size>100) this.seen.delete(this.seen.values().next().value);
     }
-    const o = this.p.impacts[this.hit++%4], f = c.intensity??.65;
+    const o = this.p.impacts[this.hit++%this.p.impacts.length], f = c.intensity??.65;
     o.visible = true;
     o.startedAt = performance.now();
     o.power = f;
@@ -357,14 +419,14 @@ export class MatchRenderer3D {
   }
 
   triggerCutinVfx() {
-    if (!this.p) return;
+    if (!this.p || this.isUltimateActive()) return;
     this.p.pipe.triggerImpactFlash(.016);
     this.p.speedlines.life = .8;
     this.punch = 1;
   }
 
   triggerShotVfx(e={}) {
-    if (!this.p) return;
+    if (!this.p || this.isUltimateActive()) return;
     const { ripple,slips,arena,ball } = this.p;
     const sign = e.side ? e.side==='away'?-1:1 : this.sign;
     const made = e.made!==false, big = e.points>=3||e.buzzerBeater||e.isDunk||e.zone==='dunk';
@@ -397,8 +459,7 @@ export class MatchRenderer3D {
       ripple.visible = (ripple.age+=dt)<.48;
       ripple.scale.setScalar(.23+2.2*ripple.age);
     }
-    for (let i=0; i<4; i++) {
-      const o = impacts[i];
+    for (const o of impacts) {
       if (!o.visible) continue;
       // Age from contact time, since a throttled frame can span several hits.
       const age = (performance.now()-o.startedAt)/1000;
@@ -425,13 +486,17 @@ export class MatchRenderer3D {
     slips.instanceMatrix.needsUpdate = true;
   }
 
-  moveBall(dt) {
+  moveBall(dt,cinemaDt,controlled) {
     const { ball,shadow,rigs,from,to,ripple } = this.p;
     const v = this.venue, sun = RISO_PLATES[this.plateMode].sunDir;
     const pos = ball.position, c = this.carrier, floor = v.floorY+.121;
     const phase = abs(cos(PI*(this.phase+=dt*2.5)));
-    rigs.update(dt,this.time,v,sun,pos,phase);
-    if (this.hold>0) {
+    rigs.update(dt,this.time,v,sun,pos,phase,this.prevSnap,this.snap,this.snapElapsed,cinemaDt);
+    this.snapElapsed += dt/max(1,this.speed);
+    if (controlled) {
+      // Keep the live endpoint independent of the director's hand and rim path.
+      this.p.liveBall.copy(to);
+    } else if (this.hold>0) {
       this.hold-=dt;
       pos.copy(ripple.position);
     } else if (c && this.ball.state==='dribble') {
@@ -443,6 +508,7 @@ export class MatchRenderer3D {
       pos.lerpVectors(from,to,u);
       pos.y = max(floor,pos.y+this.arc*u*(1-u));
     }
+    if (!controlled) this.p.liveBall.copy(pos);
     ball.rotation.x += dt*9;
     ball.rotation.z += dt*4;
     const h = pos.y-floor;
@@ -450,14 +516,45 @@ export class MatchRenderer3D {
     shadow.scale.setScalar(1+h*.14);
   }
 
+  restoreCamera() {
+    const { camera,liveCamera } = this.p;
+    camera.position.copy(liveCamera.position);
+    camera.quaternion.copy(liveCamera.quaternion);
+    camera.fov = liveCamera.fov;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+  }
+
+  // Cut only the support and board in the line of sight. Keep the rim and net
+  // visible at impact. All five batches use the same surveyed mount matrices.
+  cinemaHoops() {
+    const { hoops,bases,camera,director } = this.p;
+    const a = camera.position, b = director.focus;
+    const dx = b.x-a.x, dz = b.z-a.z, length = max(.001,dx*dx+dz*dz);
+    for (let n=0; n<hoops.length; n++) {
+      const attr = hoops[n].instanceMatrix;
+      let changed = false;
+      for (let i=13; i<bases.length; i+=16) {
+        const x = bases[i-1]-a.x, z = bases[i+1]-a.z;
+        const t = (x*dx+z*dz)/length;
+        const block = n<3 && t>-.18 && t<.99 && a.y+(b.y-a.y)*t<bases[i]+4.35 &&
+          (x-dx*t)**2+(z-dz*t)**2<2.1;
+        const y = block ? -100:bases[i];
+        if (attr.array[i]!==y) { attr.array[i]=y; changed=true; }
+      }
+      if (changed) attr.needsUpdate = true;
+    }
+  }
+
   // Keep the surveyed camera corridors. Never interpolate through the
   // stanchions when possession flips the baseline camera.
   cameraStep(dt) {
-    const { camera:c,focus,ball } = this.p, v = this.venue, b = ball.position;
+    const { liveCamera:c,focus,liveBall:b } = this.p, v = this.venue;
     const { cx:x,cz:z,floorY:y,alongX:j } = v, s = this.sign, m = this.cameraMode;
     const f = this.punch = max(0,this.punch-dt*2.4);
     // Cut away near-baseline hoops (including the neighbouring J support).
-    if (!this.tracking || this.end!==s && m==='vertical') {
+    if (this.restoreHoops || !this.tracking || this.end!==s && m==='vertical') {
+      this.restoreHoops = false;
       const { hoops,bases } = this.p;
       for (const mesh of hoops) {
         const attr = mesh.instanceMatrix;
@@ -532,10 +629,21 @@ export class MatchRenderer3D {
   draw(rawDt) {
     const { renderer,arena,pipe } = this.p, { info } = renderer;
     const { frame,perf } = this, step = min(.1,rawDt);
-    this.time += step*this.speed;
-    this.moveBall(step*this.speed);
-    this.cameraStep(step);
-    this.effects(step);
+    const p = this.p, { director } = p;
+    const active = director.isActive(), frozen = director.frozen;
+    if (active) this.cameraStep(step);
+    const control = director.update(rawDt,this.venue,p.liveCamera);
+    if (this.p!==p) return;
+    const scale = director.getTimeScale(), dt = step*this.speed*scale;
+    this.time += dt;
+    if (!control.ballControlled) p.ball.position.copy(p.liveBall);
+    if (!director.frozen || !frozen) this.moveBall(dt,step,control.ballControlled);
+    if (!active) this.cameraStep(step);
+    if (control.cameraControlled && director.stage!=='land') this.cinemaHoops();
+    else if (control.cameraControlled) this.restoreHoops = true;
+    else this.restoreCamera();
+    if (control.suppressLiveEffects) p.speedlines.update(step);
+    else this.effects(step);
     arena.update(step,this.time);
     info.reset();
     pipe.render(step,this.time);
