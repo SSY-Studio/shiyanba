@@ -1240,6 +1240,9 @@
     top: 0;
     height: 460px;
   }
+  .stage-layer-hero img {
+    max-height: 450px;
+  }
   .tactics-grid,
   .pass-layout {
     grid-template-columns: 1fr;
@@ -1310,6 +1313,8 @@
 
 /* Two editions of the same season poster. */
 .mode-chooser {
+  position: relative;
+  z-index: 6;
   display: grid;
   grid-template-columns: 1fr 1.28fr;
   gap: 16px;
