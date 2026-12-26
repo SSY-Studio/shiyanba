@@ -1,0 +1,268 @@
+/* ==========================================================================
+   COURT BOSS // 燃篮主帅 — Comic Poster UI Design Tokens & Chromatic System
+   Cel-Shaded Sports Manga × Retro Risograph Poster × 2.5D Cutout Parallax
+   ========================================================================== */
+
+@font-face {
+  font-family: "Smiley Sans";
+  src: url("https://cdn.jsdelivr.net/npm/font-smiley-sans@1.0.0/SmileySans-Oblique.otf.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Print Anchors — NEVER raw #000000 or #ffffff for large surfaces */
+  --ink: #0d1430;
+  --ink-deep: #090e24;
+  --ink-card: #141f46;
+  --ink-row: #1b2856;
+  --ink-row-dim: #151f45;
+  --ink-hover: #2b3b78;
+  --ink-muted: #c6cfec;
+
+  --paper: #fbf0d9;
+  --paper-bright: #fffaf0;
+  --paper-warm: #f3e4c3;
+  --bench-steel: #c9d8f1;
+
+  --accent: #ffd34d;
+  --accent-hover: #ffe07d;
+
+  /* Vintage Spot-Ink Semantic & Faction Accents (Zero Neon RGB) */
+  --blue: #1b56e0;
+  --red: #e2311f;
+  --red-soft: #ff9c8c; /* High-contrast coral alert text ON dark --ink */
+  --green: #1d8f5d;
+  --amber: #f3ae2b;
+
+  /* Broadcast Data-Viz Tokens */
+  --dv-team-a: #4c8dff;
+  --dv-team-b: #f4604f;
+  --dv-rate-star: #38bdf8;
+  --dv-rate-good: #4ade80;
+  --dv-rate-mid: #facc15;
+  --dv-rate-low: #fb7185;
+
+  /* Tactical 5-Step Intensity Scale */
+  --int-1: #8fb8ff; /* Ultra Def */
+  --int-2: #b9d3ff; /* Def */
+  --int-3: #fbf0d9; /* Balanced */
+  --int-4: #ffd34d; /* Attack */
+  --int-5: #ff7a3c; /* All-Out */
+
+  /* Cel-Shading Reference Palette */
+  --cel-skin-hi: #fcd4ac;
+  --cel-skin-mid: #e8a070;
+  --cel-skin-dark: #7a3a2c;
+
+  /* Typography */
+  --font-display: "Smiley Sans", "ZCOOL QingKe HuangYou", "Microsoft YaHei UI", sans-serif;
+  --font-num: "Barlow Condensed", "Oswald", "Smiley Sans", sans-serif;
+  --font-body: "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+
+  /* Motion Curves — Zero syrupy ease-in-out */
+  --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-bounce: cubic-bezier(0.2, 1.45, 0.4, 1);
+  --ease-slam: cubic-bezier(0.2, 1.6, 0.4, 1);
+
+  /* Default Route Theme: Crimson Passion (Lobby) */
+  --s1: #b81f24;
+  --s2: #ef4a2a;
+  --ray: #ff6a35;
+  --dot: #8f142033;
+
+  /* Team Ribbon Vars */
+  --team-a: #e2311f;
+  --team-b: #ffd34d;
+
+  --topbar-h: 62px;
+}
+
+/* Single-Hue Page-Theme Chromatic Presets (One Hue Per Route) */
+body[data-theme="crimson"] {
+  --s1: #b81f24;
+  --s2: #ef4a2a;
+  --ray: #ff6a35;
+  --dot: #8f142033;
+}
+
+body[data-theme="emerald"] {
+  --s1: #0f6b53;
+  --s2: #18936a;
+  --ray: #22a578;
+  --dot: #06392c30;
+}
+
+body[data-theme="cobalt"] {
+  --s1: #1646a8;
+  --s2: #2f86e8;
+  --ray: #4796ee;
+  --dot: #0f2f7d38;
+}
+
+body[data-theme="indigo"] {
+  --s1: #101a4d;
+  --s2: #27378a;
+  --ray: #2f419b;
+  --dot: #0a103240;
+}
+
+body[data-theme="amber"] {
+  --s1: #c97a12;
+  --s2: #f3ae2b;
+  --ray: #ffc04a;
+  --dot: #8a4a0633;
+}
+
+body[data-theme="slate"] {
+  --s1: #33415f;
+  --s2: #52648c;
+  --ray: #5d7099;
+  --dot: #1a243c33;
+}
+
+/* Reset & Base */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  color: var(--paper);
+  background: var(--s1);
+  font-family: var(--font-body);
+  font-size: 14.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+body.is-live-match {
+  overflow: hidden;
+  background: var(--ink-deep);
+}
+
+body.is-live-match .poster-backdrop,
+body.is-live-match .topbar {
+  display: none !important;
+}
+
+body.is-live-match .app-shell {
+  padding-top: 0;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: none;
+  color: inherit;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+img {
+  max-width: 100%;
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.num {
+  font-family: var(--font-num);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+}
+
+/* Four-Layer Risograph Halftone Sunburst Backdrop (Layer 0) */
+.poster-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(180deg, var(--s1) 0%, var(--s2) 100%);
+  transition: background 0.35s var(--ease-snap);
+}
+
+.poster-sunburst {
+  position: absolute;
+  left: -35%;
+  top: -35%;
+  width: 170%;
+  height: 170%;
+  transform-origin: 46% 80%;
+  background: repeating-conic-gradient(
+    from 4deg at 46% 80%,
+    var(--ray) 0deg 9deg,
+    transparent 9deg 18deg
+  );
+  animation: sunburstSpin 110s linear infinite;
+  opacity: 0.92;
+}
+
+.poster-halftone {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle, var(--dot) 28%, transparent 31%) 0 0 / 9px 9px,
+    radial-gradient(circle, var(--dot) 28%, transparent 31%) 4.5px 4.5px / 9px 9px;
+}
+
+/* Subtle Arena Silhouette on Far Horizon (Layer 0 depth anchor) */
+.poster-horizon {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 28vh;
+  opacity: 0.16;
+  background: linear-gradient(180deg, transparent 0%, var(--ink) 100%);
+}
+
+/* Linen Paper Micro-Grain Overlay */
+.paper-grain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.22;
+  background-image:
+    radial-gradient(#fff6dd55 1px, transparent 1.2px),
+    radial-gradient(#08173244 1px, transparent 1.2px);
+  background-size: 11px 11px, 13px 13px;
+  background-position: 0 0, 5px 6px;
+}
+
+@keyframes sunburstSpin {
+  0%   { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

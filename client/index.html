@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>COURT BOSS // 燃篮主帅 — LNSY 3D 校园篮球教练模式</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23ef4a2a' stroke='%230d1430' stroke-width='6'/%3E%3Cpath d='M4 32h56M32 4v56M14 12c10 12 10 28 0 40M50 12c-10 12-10 28 0 40' fill='none' stroke='%230d1430' stroke-width='4.5'/%3E%3C/svg%3E" />
+
+  <!-- Typography: Smiley Sans (Display) + Barlow Condensed (Tabular Nums) + ZCOOL QingKe HuangYou + Noto Sans SC -->
+  <link rel="preload" href="https://cdn.jsdelivr.net/npm/font-smiley-sans@1.0.0/SmileySans-Oblique.otf.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Noto+Sans+SC:wght@400;500;700&family=ZCOOL+QingKe+HuangYou&display=swap" rel="stylesheet" />
+</head>
+<body data-theme="crimson">
+
+  <!-- Layer 0: Four-Layer Risograph Halftone Sunburst Backdrop -->
+  <div class="poster-backdrop" aria-hidden="true">
+    <div class="poster-sunburst"></div>
+    <div class="poster-halftone"></div>
+    <div class="poster-horizon"></div>
+  </div>
+
+  <!-- Signature 62px Midnight Ink Top Bar (Adapts to 58px Bottom Bar <= 760px) -->
+  <header class="topbar" id="app-topbar">
+    <div class="brand-mark" id="brand-home-btn" role="button" tabindex="0" title="返回主帅大厅">
+      <div class="brand-slashes" aria-hidden="true"><i></i><i></i></div>
+      <div class="brand-title">
+        <strong>燃篮主帅</strong>
+        <span>COURT BOSS '96 // LNSY 3D</span>
+      </div>
+    </div>
+
+    <nav class="topnav" aria-label="主教练模式导航">
+      <button class="nav-btn active" data-view="lobby">主帅大厅<span class="nav-en">LOBBY</span></button>
+      <button class="nav-btn" data-view="tactics">战术布阵<span class="nav-en">TACTICS</span></button>
+      <button class="nav-btn" data-view="cards">王牌卡库<span class="nav-en">CARDS</span></button>
+      <button class="nav-btn" data-view="trade">交易市场<span class="nav-en">TRADE</span></button>
+      <button class="nav-btn" data-view="analytics">赛后播报<span class="nav-en">REPORT</span></button>
+      <button class="nav-btn" data-view="pass">执教档案<span class="nav-en">PASS</span></button>
+    </nav>
+
+    <div class="topbar-meta">
+      <div class="season-chip" id="topbar-season-chip">
+        <span id="topbar-day-label">S4 · DAY 1</span>
+        <b id="topbar-record-label">--W - --L</b>
+      </div>
+      <button id="topbar-live-cta" class="quick-live-cta" title="进入赛前对决与 3D 校园实战">
+        <span>🏀 开赛 / LIVE</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="app-shell" id="app-shell">
+    <section id="view-lobby" class="view-panel active" data-view="lobby"></section>
+    <section id="view-prematch" class="view-panel view-panel--wide" data-view="prematch"></section>
+    <section id="view-live" class="view-panel view-panel--live" data-view="live"></section>
+    <section id="view-tactics" class="view-panel" data-view="tactics"></section>
+    <section id="view-cards" class="view-panel" data-view="cards"></section>
+    <section id="view-trade" class="view-panel" data-view="trade"></section>
+    <section id="view-analytics" class="view-panel" data-view="analytics"></section>
+    <section id="view-pass" class="view-panel" data-view="pass"></section>
+  </main>
+
+  <!-- Global Modal 1: 3D Card Inspect & Flip (Z-Parallax + Foil Sheen + 5-Axis Radar) -->
+  <div id="inspect-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="3D 球星卡牌检视">
+    <div class="inspect-modal-layout">
+      <div id="inspect-stage" class="card-3d-stage">
+        <div id="inspect-inner" class="card-3d-inner">
+          <div id="inspect-front" class="card-3d-face front"></div>
+          <div id="inspect-back" class="card-3d-face back"></div>
+        </div>
+      </div>
+
+      <div class="ink-dock inspect-side-panel" style="padding:20px;">
+        <div class="dock-head" style="padding:0 0 10px;margin-bottom:12px;">
+          <h2 id="inspect-meta-title" class="dock-title">球员详情</h2>
+          <button id="inspect-close-btn" class="btn-paper" style="padding:5px 11px;font-size:14px;">✕ 关闭</button>
+        </div>
+        <div id="inspect-meta-badges" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"></div>
+        <p id="inspect-meta-desc" style="margin:0 0 14px;font-size:14px;color:var(--paper);"></p>
+        <div id="inspect-meta-trait" style="background:var(--ink-card);border-left:5px solid var(--accent);padding:10px 12px;margin-bottom:16px;"></div>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <button id="inspect-flip-btn" class="btn-racing" style="width:100%;font-size:20px;padding:13px 22px 14px 50px;">翻面查看 5 维球探雷达 ↻</button>
+          <button id="inspect-cutin-btn" class="btn-ink-outline" style="width:100%;">⚡ 演示该球员王牌切入横幅</button>
+        </div>
+        <div style="margin-top:12px;font-size:12px;color:var(--ink-muted);">提示：移动鼠标感受 3 层 Z 轴立体视差，点击卡面或按钮可 180° 翻转查看 5 维球探雷达与倾向滑块。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global Modal 2: Clutch Timeout Dare Challenge (Tilted Red Halftone + Burning Fuse) -->
+  <div id="dare-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="决胜暂停豪赌指令">
+    <div class="comic-dare">
+      <div id="dare-clock" class="num" style="font-size:13px;letter-spacing:.14em;color:var(--paper);">Q4 · 00:24 REMAINING · CLUTCH</div>
+      <h2 id="dare-title" class="comic-dare-head">决胜暂停豪赌!!</h2>
+      <p id="dare-desc" style="margin:0 0 10px;font-size:15px;line-height:1.5;color:var(--paper);"></p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:4px;">
+        <div style="background:var(--ink);border:2px solid var(--accent);padding:7px 9px;font-size:12.5px;">
+          <strong class="display" style="color:var(--accent);display:block;font-size:14px;">成功回报 REWARD</strong>
+          <span id="dare-reward" style="color:var(--paper);"></span>
+        </div>
+        <div style="background:var(--ink);border:2px solid var(--paper);padding:7px 9px;font-size:12.5px;">
+          <strong class="display" style="color:var(--red-soft);display:block;font-size:14px;">失手代价 RISK</strong>
+          <span id="dare-risk" style="color:var(--paper);"></span>
+        </div>
+      </div>
+      <div id="dare-fuse" class="comic-fuse" style="--duration:15s;"></div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <button id="dare-accept-btn" class="btn-racing" style="flex:1;font-size:21px;">赌上胜负 · 干了!!</button>
+        <button id="dare-decline-btn" class="btn-paper" style="padding:12px 18px;">稳健部署</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
