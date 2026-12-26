@@ -14,9 +14,9 @@
   box-shadow: 0 0 0 4px var(--paper), 12px 14px 0 4px rgba(9, 14, 36, 0.55);
   overflow: hidden;
   background: var(--ink);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto minmax(clamp(196px, 34vh, 460px), 1fr) auto;
 }
 
 .duel-half {
@@ -54,11 +54,11 @@
 }
 
 .duel-side-content {
-  position: absolute;
-  top: 28px;
-  width: 44%;
+  position: relative;
+  grid-row: 1;
+  min-width: 0;
   z-index: 5;
-  padding: 0 28px;
+  padding: 20px clamp(10px, 2vw, 28px) 0;
 }
 
 .duel-side-content.left {
@@ -69,6 +69,25 @@
   right: 0;
   text-align: right;
 }
+
+.duel-ult-tag {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 10px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  color: var(--paper);
+  background: var(--ink);
+  border-left: 5px solid var(--accent);
+  box-shadow: 3px 4px 0 var(--ink-deep);
+  font: 400 14px/1.25 var(--font-body);
+}
+.right .duel-ult-tag { margin-left: auto; justify-content: flex-end; }
+.duel-ult-tag span:first-child { color: var(--accent); font: 400 18px/1.15 var(--font-display); }
+#duel-opp-select { max-width: 100%; }
 
 .duel-team-kicker {
   display: inline-block;
@@ -101,54 +120,62 @@
 /* Sliding Cel-Shaded Emblems / Figures with Idle Sway */
 .duel-graphic-left,
 .duel-graphic-right {
-  position: absolute;
-  bottom: 185px;
+  position: relative;
+  grid-row: 2;
+  justify-self: center;
+  width: 100%;
+  min-height: 0;
   z-index: 4;
   pointer-events: none;
 }
 
 .duel-graphic-left {
-  left: 6%;
-  width: clamp(220px, 24vw, 330px);
-  animation: duelSlideL 0.55s var(--ease-bounce) both, duelSwayL 3.2s ease-in-out 0.6s infinite alternate;
+  grid-column: 1;
+  animation: duelSlideL .55s var(--ease-bounce) both, duelSwayL 3.2s var(--ease-snap) .6s infinite alternate;
 }
 
-.duel-graphic-left img {
-  filter: drop-shadow(10px 12px 0 rgba(13, 20, 48, 0.62));
+:is(.duel-graphic-left, .duel-graphic-right) > :is(img, svg) {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 120%;
+  object-fit: contain;
+  filter: drop-shadow(8px 10px 0 var(--ink));
 }
+.duel-graphic-right img + svg { display: none !important; }
 
 .duel-graphic-right {
-  right: 6%;
-  width: clamp(210px, 22vw, 310px);
-  animation: duelSlideR 0.55s var(--ease-bounce) both, duelSwayR 3.2s ease-in-out 0.6s infinite alternate;
+  grid-column: 2;
+  animation: duelSlideR .55s var(--ease-bounce) both, duelSwayR 3.2s var(--ease-snap) .6s infinite alternate;
 }
 
 @keyframes duelSlideL {
-  0% { transform: translateX(-120%) rotate(-18deg) scale(0.85); opacity: 0; }
+  0% { transform: translateX(-120%) rotate(-2deg) scale(0.85); opacity: 0; }
   100% { transform: translateX(0) rotate(-6deg); opacity: 1; }
 }
 
 @keyframes duelSlideR {
-  0% { transform: translateX(120%) rotate(18deg) scale(0.85); opacity: 0; }
-  100% { transform: translateX(0) rotate(6deg); opacity: 1; }
+  0% { transform: translateX(120%) rotate(-6deg) scale(0.85); opacity: 0; }
+  100% { transform: translateX(0) rotate(-2deg); opacity: 1; }
 }
 
 @keyframes duelSwayL {
-  0%   { transform: rotate(-9deg) translateY(0); }
+  0%   { transform: rotate(-6deg) translateY(0); }
   100% { transform: rotate(-2deg) translateY(-8px); }
 }
 
 @keyframes duelSwayR {
-  0%   { transform: rotate(9deg) translateY(0); }
-  100% { transform: rotate(2deg) translateY(-8px); }
+  0%   { transform: rotate(-2deg) translateY(0); }
+  100% { transform: rotate(-6deg) translateY(-8px); }
 }
 
-/* Giant -8deg Extruded Yellow VS Over the Diagonal Seam */
+/* Extruded VS over the diagonal seam */
 .duel-vs-emblem {
   position: absolute;
+  grid-area: 2 / 1 / 3 / -1;
   left: 50%;
-  top: 38%;
-  transform: translate(-50%, -50%) rotate(-8deg);
+  top: 50%;
+  transform: translate(-50%, -50%) rotate(-6deg);
   z-index: 8;
   font: 400 clamp(84px, 10vw, 146px)/0.85 var(--font-display);
   color: var(--accent);
@@ -163,13 +190,15 @@
 }
 
 @keyframes vsSlam {
-  0% { transform: translate(-50%, -50%) rotate(8deg) scale(2.1); opacity: 0; }
-  100% { transform: translate(-50%, -50%) rotate(-8deg) scale(1); opacity: 1; }
+  0% { transform: translate(-50%, -50%) rotate(-1deg) scale(2.1); opacity: 0; }
+  100% { transform: translate(-50%, -50%) rotate(-6deg) scale(1); opacity: 1; }
 }
 
 /* Level Centered Dark Ink Control Dock at Bottom of Duel */
 .duel-bottom-dock {
   position: relative;
+  grid-column: 1 / -1;
+  grid-row: 3;
   z-index: 12;
   margin: 0 auto 20px;
   width: min(1040px, calc(100% - 32px));
@@ -262,6 +291,12 @@
   gap: 16px;
   align-items: start;
 }
+.prematch-ultimates { margin-top: 14px; border-top: 3px solid var(--accent); }
+.prematch-ultimates h3 { margin: 10px 0 4px; font: 400 17px/1.1 var(--font-display); color: var(--accent); }
+.prematch-ultimates .starter-ult-row { grid-template-columns: 75px 125px 1fr; font-size: 14px; }
+@container (max-width: 545px) {
+  .prematch-ultimates .starter-ult-row { grid-template-columns: 75px 1fr; gap: 3px 6px; }
+}
 
 /* Vintage Cream Opponent Scout Sheet */
 .scout-sheet {
@@ -294,11 +329,28 @@
   display: grid;
   grid-template-columns: 34px 1fr 44px 32px;
   align-items: center;
-  gap: 7px;
+  gap: 4px 7px;
   background: var(--paper-bright);
   border: 2.5px solid var(--ink);
   padding: 6px 8px;
   box-shadow: 3px 3px 0 rgba(13, 20, 48, 0.25);
+}
+.scout-ult-line {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  color: var(--ink);
+  font: 400 12px/1.3 var(--font-body);
+}
+.scout-ult-line > span:first-child { font: 400 14px/1.2 var(--font-display); }
+.scout-ace-alert {
+  background: var(--accent);
+  color: var(--ink);
+  padding: 5px 8px;
+  margin: 5px 0;
+  border-left: 4px solid var(--ink);
 }
 
 .scout-pos-tag {
@@ -1207,7 +1259,7 @@
 .hud-act-btn.skill-ready {
   background: var(--accent);
   border-color: var(--paper);
-  animation: statBump 0.8s ease infinite alternate;
+  animation: statBump 240ms var(--ease-bounce);
 }
 
 .hud-act-btn.is-active {
@@ -1426,13 +1478,27 @@
   .duel-controls-row {
     grid-template-columns: 1fr;
   }
-  .duel-graphic-left,
-  .duel-graphic-right {
-    display: none;
-  }
   .hud-bottom-right {
     max-width: 96vw;
   }
+}
+@media (max-width: 760px) {
+  .duel-stage { grid-template-rows: auto minmax(45vw, 1fr) auto; }
+  .duel-team-title { font-size: clamp(22px, 5.5vw, 36px); -webkit-text-stroke-width: 4px; }
+  .duel-team-meta, .duel-ult-tag { font-size: 12px; padding: 5px; }
+  .duel-ult-tag span:first-child { font-size: 15px; }
+  .duel-side-content.right .duel-team-kicker { display: none; }
+  .duel-team-kicker { font-size: 11px; letter-spacing: 0; padding: 6px; }
+  .duel-vs-emblem { font-size: 13vw; -webkit-text-stroke-width: 7px; }
+  .duel-bottom-dock { padding: 12px; }
+  .prematch-ribbon { grid-template-columns: 1fr auto; }
+  .prematch-ribbon-side { grid-column: 1; padding: 7px 10px; flex-wrap: wrap; gap: 4px; }
+  .prematch-ribbon-side.right { justify-content: flex-start; text-align: left; }
+  .prematch-skew-countdown { grid-area: 1 / 2 / 3 / 3; padding-inline: 16px; }
+  .prematch-3col { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .duel-graphic-left, .duel-graphic-right, .duel-vs-emblem { animation: none; }
 }
 
 @media (max-width: 1120px) {
@@ -1551,4 +1617,447 @@
   .hud-bottom-right { bottom: 12px; }
   .hud-player-card, .hud-player-card.is-bench { width: calc((100vw - 345px) / 5); }
   .hud-coach-console { width: 300px; }
+}
+
+/* Coach selection and the two-line scouting strip. */
+.hud-pbp-line.is-ultimate { border-color: var(--accent); }
+.hud-pbp-line.is-ultimate .hud-pbp-tag { font: 400 13px/1.2 var(--font-display); }
+.hud-coach-console { padding: 6px 9px; gap: 4px; }
+.hud-coach-console .hud-int-btn, .hud-coach-console .hud-mini-select { padding-block: 3px; }
+.hud-coach-console .hud-console-actions { grid-template-columns: .84fr 1fr 1.47fr; }
+.hud-coach-console .hud-act-btn { padding-inline: 2px; white-space: nowrap; }
+.hud-awaken-preview {
+  display: grid;
+  gap: 3px;
+  font: 400 14px/1.05 var(--font-display);
+}
+.hud-awaken-preview > div:not(.hud-energy-track), .hud-card-player {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+#awaken-kind { background: var(--paper); color: var(--ink); font-size: 12px; padding: 1px 6px; }
+#awaken-trigger { font-size: 12px; color: var(--ink-muted); }
+#awaken-ready { font: 600 13px/1 var(--font-num); font-variant-numeric: tabular-nums; }
+.is-ready #awaken-ready { font: 400 14px/1 var(--font-display); color: var(--accent); }
+.hud-energy-track { height: 4px; background: var(--ink-hover); }
+#awaken-fill { height: 100%; background: var(--paper); }
+.is-ready #awaken-fill { background: var(--accent); }
+.hud-awaken-toast {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 0;
+  padding: 9px 12px;
+  font: 400 16px/1.3 var(--font-display);
+  color: var(--ink);
+  background: var(--accent);
+  border: 3px solid var(--ink);
+  box-shadow: 4px 5px 0 var(--ink);
+  animation: ult-slide 180ms var(--ease-snap) both;
+}
+.hud-player-card.is-awaken-target {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+.hud-player-card.is-awaken-target::after {
+  content: '';
+  position: absolute;
+  bottom: -7px;
+  left: 40%;
+  border-top: 7px solid var(--accent);
+  border-inline: 7px solid transparent;
+}
+.hud-player-card.is-awakened { border-color: var(--accent); }
+.hud-ready-spark {
+  color: var(--accent);
+  background: var(--ink);
+  font-size: 10px;
+  padding: 0 2px;
+}
+.hud-awakened-badge {
+  display: block;
+  background: var(--accent);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  text-align: center;
+  font: 400 12px/1.15 var(--font-display);
+  margin-bottom: 2px;
+}
+@media (max-width: 880px) and (min-height: 561px), (max-width: 679px) {
+  .hud-bottom-right { bottom: 166px; }
+  .hud-top-right { bottom: 304px; }
+  .hud-coach-console { padding: 5px; }
+  .hud-awakened-badge { font-size: 11px; }
+  .hud-awaken-toast { bottom: calc(100% + 142px); }
+}
+
+/* Signature cinema. Keep the actual fast-forward controls reachable throughout. */
+.is-ult-cinema .live-hud-layer { z-index: 96; }
+.is-ult-cinema :is(.live-world-layer, .hud-hide-in-clean, #hud-skill-cutin-slot),
+.is-ult-cinema:not([data-ult-phase="omen"]) .hud-top-left {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.is-ult-cinema .hud-top-right {
+  inset: 12px 166px auto auto;
+  gap: 0;
+}
+.is-ult-cinema .hud-toolbar {
+  border-radius: 6px;
+  width: auto;
+  max-width: none;
+}
+.is-ult-cinema .hud-toolbar > :not([data-speed="4"], #btn-sim-end) { display: none; }
+
+.ult-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  overflow: hidden;
+  background: transparent;
+  color: var(--paper);
+  pointer-events: none;
+  font: 400 18px/1.15 var(--font-display);
+  font-synthesis: none;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 180ms var(--ease-snap);
+}
+.ult-overlay.is-fading { opacity: 0; }
+.ult-preview { z-index: 200; pointer-events: auto; cursor: pointer; }
+.ult-skip {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 2;
+  min-height: 40px;
+  padding: 6px 14px;
+  font: 400 16px/1 var(--font-display);
+  color: var(--ink);
+  background: var(--paper);
+  border: 3px solid var(--ink);
+  box-shadow: 3px 4px 0 var(--ink);
+  pointer-events: auto;
+}
+.ult-skip:hover { background: var(--accent); }
+.ult-skip:active { transform: translate(3px, 4px); box-shadow: none; }
+
+/* 01 — charge strip. Counter-skew the type, leave the center court open. */
+.ult-omen, .ult-compact {
+  position: absolute;
+  left: 26px;
+  top: max(92px, 13vh);
+  max-width: calc(100vw - 52px);
+  background: radial-gradient(#fbf0d922 1px, transparent 1.4px) 0 0 / 7px 7px, var(--ink);
+  border: 3px solid var(--paper);
+  box-shadow: 7px 8px 0 var(--ink);
+  transform: skew(-7deg);
+  animation: ult-slide 240ms var(--ease-snap) both;
+}
+.ult-omen-header, .ult-omen-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  padding: 7px 12px;
+  transform: skew(7deg);
+}
+.ult-omen-header { border-left: 7px solid var(--ult-c1); }
+.ult-omen-header > span:first-child, .ult-omen-copy > span:first-child,
+.ult-result-tag .num, .ult-overdrive, .ult-byline .num {
+  background: var(--accent);
+  color: var(--ink);
+  padding: 3px 8px;
+}
+.ult-omen-header .num {
+  color: var(--accent);
+  background: var(--ink-deep);
+  border: 2px solid currentColor;
+  padding: 1px 5px;
+  line-height: 1;
+}
+.ult-omen-header strong {
+  font: 400 clamp(26px, 3vw, 44px)/1 var(--font-display);
+  color: var(--accent);
+}
+.ult-omen-header small { font: 600 16px/1 var(--font-num); letter-spacing: .08em; }
+.ult-omen-copy {
+  background: var(--paper);
+  color: var(--ink);
+  padding-block: 4px;
+  font-size: clamp(15px, 1.45vw, 22px);
+}
+.ult-omen-copy > span:first-child { border: 2px solid var(--ink); }
+
+/* 02 — the eye crop uses image percentages, independent of strip aspect ratio. */
+.ult-panel {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  background:
+    radial-gradient(#fbf0d91a 1.5px, transparent 1.8px) 0 0 / 10px 10px,
+    radial-gradient(#fbf0d91a 1.5px, transparent 1.8px) 5px 5px / 10px 10px,
+    linear-gradient(115deg, var(--ult-ink), var(--ink-deep));
+}
+.ult-eyecatch {
+  position: absolute;
+  left: -6%;
+  width: 112%;
+  top: 32%;
+  height: 36%;
+  overflow: hidden;
+  transform: rotate(-5.5deg);
+  background: linear-gradient(var(--ult-c1) 52%, var(--ult-c3) 52%);
+  border: 7px solid var(--ink);
+  box-shadow: 0 0 0 5px var(--paper), 0 0 0 12px var(--ult-c1), 0 16px 0 var(--ink);
+  animation: ult-open 150ms var(--ease-snap) both;
+}
+.ult-speedlines {
+  position: absolute;
+  inset: 0 -50%;
+  background:
+    repeating-linear-gradient(0deg, transparent 0 8px, var(--ult-ink) 8px 10px, transparent 10px 19px,
+      var(--ult-c2) 19px 23px, transparent 23px 30px),
+    radial-gradient(var(--ult-ink) 1.3px, transparent 1.7px) 0 0 / 7px 7px;
+  mask-image: repeating-linear-gradient(165deg, transparent 0 24px, var(--ink) 24px 86px, transparent 86px 92px);
+  animation: ult-speed 500ms steps(6) infinite;
+}
+.ult-eyecatch img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: clamp(145vh, 155vw, 245vh);
+  max-width: none;
+  transform-origin: var(--eye-x) var(--eye-y);
+  transform: translate(calc(-1 * var(--eye-x)), calc(-1 * var(--eye-y)));
+  animation: ult-focus 450ms var(--ease-snap) both;
+}
+.ult-context {
+  position: absolute;
+  right: 4%;
+  top: max(78px, 12%);
+  max-width: 90%;
+  padding: 8px 16px;
+  background: var(--paper);
+  border: 4px solid var(--ink);
+  box-shadow: 0 0 0 3px var(--paper), 0 0 0 8px var(--ult-c2), 7px 10px 0 4px var(--ink);
+  color: var(--ink);
+  transform: rotate(-2deg);
+  font-size: clamp(16px, 1.8vw, 28px);
+  animation: ult-context-in 235ms var(--ease-snap) both;
+}
+.ult-context .num { font-size: 1.15em; }
+/* Once the full figure lands, keep the placard clear of the player's face. */
+.ult-panel:not(.beat-1) .ult-context {
+  right: auto;
+  left: 4%;
+  max-width: 46vw;
+  top: 7%;
+  animation: ult-slide 165ms var(--ease-snap) both;
+}
+.beat-1 .ult-reveal, .ult-panel:not(.beat-3) .ult-title { display: none; }
+.ult-panel:not(.beat-1) .ult-eyecatch { animation: ult-exit 90ms var(--ease-snap) both; }
+.ult-reveal, .ult-rays, .ult-flash { position: absolute; inset: 0; }
+.ult-rays {
+  background:
+    radial-gradient(#0d143042 1.6px, transparent 2px) 0 0 / 10px 10px,
+    radial-gradient(#0d143042 1.6px, transparent 2px) 5px 5px / 10px 10px,
+    repeating-conic-gradient(from 3deg at 68% 50%, var(--ult-c3) 0deg 7deg, transparent 7deg 14deg),
+    linear-gradient(140deg, var(--ult-ink), var(--ink));
+}
+.ult-burst, .ult-hero {
+  position: absolute;
+  left: 68%;
+  top: 50%;
+  translate: -50% -50%;
+}
+.ult-burst {
+  width: max(96vw, 150vh);
+  animation: ult-pop 250ms var(--ease-bounce) both;
+}
+.ult-number {
+  position: absolute;
+  left: 3%;
+  top: 43%;
+  translate: 0 -50%;
+  transform: rotate(-6deg);
+  color: var(--ult-c2);
+  font: 700 min(57vw, 88vh)/.85 var(--font-num);
+  letter-spacing: -.05em;
+  -webkit-text-stroke: 14px var(--ink);
+  paint-order: stroke fill;
+  text-shadow: 12px 12px 0 var(--ink);
+  animation: ult-drift 2s linear both;
+}
+.ult-hero {
+  height: min(115vh, 90vw);
+  aspect-ratio: 5 / 7;
+  animation: ult-slam 355ms var(--ease-slam) both;
+}
+.ult-hero img, .ult-echo-ink, .ult-echo-color {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+}
+.ult-echo-ink, .ult-echo-color { mask: var(--ult-art) center / contain no-repeat; }
+.ult-echo-ink { background: var(--ink); transform: translate(4%, 1.8%); }
+.ult-echo-color {
+  background: radial-gradient(var(--ult-ink) 1.8px, transparent 2px) 0 0 / 7px 7px, var(--ult-c3);
+  transform: translate(8%, 3.6%);
+}
+.ult-flash {
+  background: linear-gradient(-54deg, var(--paper) 64%, var(--ink) 64%);
+  animation: ult-impact 115ms steps(2) both;
+}
+.ult-title {
+  position: absolute;
+  top: 48%;
+  left: 4%;
+  transform: rotate(-4deg);
+  width: 54vw;
+}
+.ult-kanji { display: flex; white-space: nowrap; }
+.ult-kanji-char {
+  display: inline-block;
+  color: var(--accent);
+  font-size: min(22vh, calc(54vw / var(--char-count)));
+  line-height: 1.08;
+  -webkit-text-stroke: 9px var(--ink);
+  paint-order: stroke fill;
+  text-shadow: 4px 6px 0 var(--ink), 7px 9px 0 var(--ink);
+  transform: rotate(var(--char-rot));
+  animation: ult-kanji-slam 205ms var(--ease-bounce) calc(var(--char-idx) * 78ms) both;
+}
+.ult-kanji-char:nth-child(even) { color: var(--paper); }
+.ult-subtitle, .ult-byline {
+  width: fit-content;
+  background: var(--ink);
+  padding: 7px 18px;
+  font-size: clamp(17px, 2vw, 32px);
+  transform: skew(-9deg);
+}
+.ult-byline { margin-bottom: 8px; border: 3px solid var(--paper); }
+.ult-subtitle {
+  margin-top: 14px;
+  border-left: 12px solid var(--accent);
+  font: 600 clamp(18px, 2.4vw, 40px)/1 var(--font-num);
+  letter-spacing: .1em;
+  animation: ult-wipe 210ms var(--ease-snap) calc(var(--char-count) * 78ms) both;
+}
+
+/* 03 — no tint over the action. */
+.ult-letterbox {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: transparent;
+  border-block: clamp(48px, 8vh, 76px) solid var(--ink);
+  box-shadow: inset 0 4px 0 var(--paper), inset 0 -4px 0 var(--paper),
+    inset 0 6px 0 var(--ult-c1), inset 0 -6px 0 var(--ult-c1);
+}
+.ult-caption {
+  position: absolute;
+  bottom: 12px;
+  left: 24px;
+  padding: 6px 14px;
+  max-width: 90%;
+  background: var(--accent);
+  color: var(--ink);
+  border: 3px solid var(--ink);
+  font-size: clamp(18px, 2vw, 32px);
+  box-shadow: 5px 6px 0 var(--ink);
+  transform: rotate(-2deg);
+  animation: ult-slide 200ms var(--ease-snap) both;
+}
+.ult-caption span { display: block; font-size: .7em; }
+
+/* 04 — verdict stays readable as the HUD returns. */
+.ult-verdict {
+  position: absolute;
+  left: 24px;
+  bottom: 168px;
+  max-width: min(90vw, 610px);
+  transform: rotate(-2deg);
+  filter: drop-shadow(6px 7px 0 var(--ink));
+  animation: ult-slide 260ms var(--ease-snap) both;
+}
+.ult-verdict > div {
+  width: fit-content;
+  max-width: 100%;
+  padding: 7px 14px;
+  border: 3px solid var(--ink);
+}
+.ult-result-tag { background: var(--ink); font-size: clamp(16px, 1.7vw, 24px); }
+.ult-result-tag .num { margin-left: 10px; }
+.ult-verdict .ult-headline {
+  font-size: clamp(34px, 4vw, 58px);
+  line-height: 1;
+  padding-block: 10px;
+  border-left: 9px solid var(--green);
+  color: var(--ink);
+  background: var(--accent);
+}
+.ult-verdict.is-miss .ult-headline { background: var(--ink); color: var(--red-soft); border-left-color: var(--red); }
+.ult-detail { background: var(--paper); color: var(--ink); font-size: clamp(16px, 1.7vw, 24px); }
+.ult-overdrive { font-size: 16px; }
+.ult-compact {
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  padding: 8px 14px;
+  color: var(--accent);
+  font-size: clamp(15px, 1.6vw, 24px);
+}
+@keyframes ult-slide { from { translate: -70px 0; opacity: 0; } }
+@keyframes ult-context-in { from { translate: 110% 0; } }
+@keyframes ult-open { from { scale: 1 .04; } }
+@keyframes ult-exit { to { scale: 1 3; opacity: 0; visibility: hidden; } }
+@keyframes ult-focus {
+  from { translate: -22vw 0; transform: translate(calc(-1 * var(--eye-x)), calc(-1 * var(--eye-y))) scale(.76); }
+  to { translate: 0 0; }
+}
+@keyframes ult-speed { to { transform: translateX(18%); } }
+@keyframes ult-pop { from { scale: .15; } }
+@keyframes ult-slam { from { transform: scale(2.2) rotate(-6deg); } }
+@keyframes ult-drift { to { translate: 6vw -50%; } }
+@keyframes ult-impact { from { opacity: .9; } to { opacity: 0; } }
+@keyframes ult-kanji-slam {
+  from { transform: rotate(var(--char-rot)) scale(2.8); opacity: 0; }
+  38% { opacity: 1; }
+}
+@keyframes ult-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+@media (max-aspect-ratio: 1/1) {
+  .ult-title { top: 65%; left: 7%; width: 86vw; }
+  .ult-kanji-char { font-size: calc(86vw / var(--char-count)); -webkit-text-stroke-width: 6px; }
+  .ult-burst, .ult-hero { left: 55%; top: 47%; }
+  .ult-burst { width: 155vw; }
+  .ult-hero { height: min(82vh, 138vw); }
+  .ult-number { top: 32%; font-size: 68vw; -webkit-text-stroke-width: 9px; }
+  .ult-context { right: 6%; top: 11%; }
+  .ult-panel:not(.beat-1) .ult-context { left: 6%; top: 9%; max-width: 88%; font-size: 15px; }
+}
+@media (max-width: 880px) {
+  [data-ult-phase="omen"] .hud-top-left { visibility: hidden; }
+  .ult-omen { top: 72px; left: 18px; max-width: calc(100vw - 36px); }
+  .ult-omen-header, .ult-omen-copy { gap: 4px 6px; font-size: 15px; }
+  .ult-omen-header small { font-size: 13px; }
+  .ult-verdict { left: 14px; bottom: min(312px, 100vh - 218px); }
+  .ult-verdict > div { padding: 5px 9px; }
+  .ult-compact { top: 112px; }
+  .is-ult-cinema .hud-top-right { right: 151px; }
+  .ult-skip { right: 10px; }
+}
+@media (max-height: 560px) {
+  .ult-omen { top: 70px; }
+  .ult-context { top: 62px; font-size: 14px; padding-block: 3px; }
+  .ult-verdict { bottom: 46%; }
+  .ult-verdict > div { padding-block: 3px; }
+  .ult-title { top: 40%; }
+  .ult-byline, .ult-subtitle { padding-block: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ult-overlay *, .ult-overlay { animation: none !important; transition: none; }
+  .ult-flash, .ult-panel:not(.beat-1) .ult-eyecatch { display: none; }
 }

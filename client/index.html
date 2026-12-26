@@ -79,11 +79,16 @@
           <button id="inspect-close-btn" class="btn-paper" style="padding:5px 11px;font-size:14px;">✕ 关闭</button>
         </div>
         <div id="inspect-meta-badges" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"></div>
+        <div id="inspect-art-toggle" role="group" aria-label="选择卡面立绘" hidden>
+          <button data-art-mode="action">大招动作</button>
+          <button data-art-mode="classic">原版立绘</button>
+        </div>
         <p id="inspect-meta-desc" style="margin:0 0 14px;font-size:14px;color:var(--paper);"></p>
+        <div id="inspect-meta-ult"></div>
         <div id="inspect-meta-trait" style="background:var(--ink-card);border-left:5px solid var(--accent);padding:10px 12px;margin-bottom:16px;"></div>
         <div style="display:flex;flex-direction:column;gap:10px;">
           <button id="inspect-flip-btn" class="btn-racing" style="width:100%;font-size:20px;padding:13px 22px 14px 50px;">翻面查看 5 维球探雷达 ↻</button>
-          <button id="inspect-cutin-btn" class="btn-ink-outline" style="width:100%;">⚡ 演示该球员王牌切入横幅</button>
+          <button id="inspect-cutin-btn" class="btn-ink-outline" style="width:100%;">⚡ 预览大招演出</button>
         </div>
         <div style="margin-top:12px;font-size:12px;color:var(--ink-muted);">提示：移动鼠标感受 3 层 Z 轴立体视差，点击卡面或按钮可 180° 翻转查看 5 维球探雷达与倾向滑块。</div>
       </div>

@@ -8,8 +8,9 @@ import {
   normalizePlayer,
   renderCardFrontHTML,
   renderCardBackHTML,
-  triggerComicCutin,
+  renderUltimateKind,
 } from './helpers.js';
+import { playUltimateCutinPreview } from './ultimateOverlay.js';
 
 export function mountInspectModal(modalEl) {
   const stageEl = modalEl.querySelector('#inspect-stage');
@@ -20,6 +21,8 @@ export function mountInspectModal(modalEl) {
   const metaBadges = modalEl.querySelector('#inspect-meta-badges');
   const metaDesc = modalEl.querySelector('#inspect-meta-desc');
   const metaTrait = modalEl.querySelector('#inspect-meta-trait');
+  const metaUlt = modalEl.querySelector('#inspect-meta-ult');
+  const artToggle = modalEl.querySelector('#inspect-art-toggle');
   const flipBtn = modalEl.querySelector('#inspect-flip-btn');
   const cutinBtn = modalEl.querySelector('#inspect-cutin-btn');
   const closeBtn = modalEl.querySelector('#inspect-close-btn');
@@ -35,12 +38,20 @@ export function mountInspectModal(modalEl) {
     innerEl.style.setProperty('--ry', '0deg');
   };
 
+  const setArtMode = (artMode) => {
+    frontEl.innerHTML = renderCardFrontHTML(activePlayer, { includeSheen: true, artMode });
+    artToggle.querySelectorAll('button').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.artMode === artMode));
+    });
+  };
+
   const open = (rawPlayer) => {
     const p = normalizePlayer(rawPlayer);
     activePlayer = p;
     flipped = false;
     stageEl.classList.remove('is-flipped', 'deal-in');
-    frontEl.innerHTML = renderCardFrontHTML(p, { includeSheen: true });
+    artToggle.hidden = !p.hasDualArt;
+    setArtMode('action');
     backEl.innerHTML = renderCardBackHTML(p);
     metaTitle.textContent = `#${p.num} ${p.nameCn} (${p.pos})`;
     metaBadges.innerHTML = `
@@ -49,17 +60,24 @@ export function mountInspectModal(modalEl) {
       <span class="num" style="background:var(--ink-row);color:var(--ink-muted);padding:3px 8px;border:2px solid var(--ink-hover);font-size:13px;">${p.age} 岁 · ${formatSalary(p.salary)} / ${p.contractYears}Y</span>
     `;
     metaDesc.textContent = p.bio;
+    metaUlt.innerHTML = `
+      <div>${renderUltimateKind(p.ultKind)} <span class="display">⚡ ${escapeHtml(p.ultName)}</span></div>
+      <div class="num">${escapeHtml(p.ultEn)}</div>
+      <div class="inspect-trigger">判定条件：${escapeHtml(p.ultTrigger)}</div>
+      ${escapeHtml(p.ultDesc)}
+    `;
     metaTrait.innerHTML = `
-      <strong class="display" style="color:var(--accent);font-size:17px;">★ ${escapeHtml(p.trait)} // ${escapeHtml(p.traitEn)}</strong>
+      <strong class="display" style="color:var(--accent);font-size:17px;">★ 被动特性 · ${escapeHtml(p.trait)}</strong>
       <div style="margin-top:4px;font-size:13px;color:var(--ink-muted);">${escapeHtml(p.traitDesc)}</div>
     `;
     flipBtn.textContent = '翻面查看 5 维球探雷达 ↻';
     modalEl.classList.add('open');
+    modalEl.scrollTop = 0;
     requestAnimationFrame(() => stageEl.classList.add('deal-in'));
   };
 
   stageEl.addEventListener('pointermove', (e) => {
-    if (flipped) return;
+    if (flipped || e.pointerType === 'touch') return;
     const r = stageEl.getBoundingClientRect();
     const nx = (e.clientX - r.left) / r.width - 0.5;
     const ny = (e.clientY - r.top) / r.height - 0.5;
@@ -88,15 +106,15 @@ export function mountInspectModal(modalEl) {
     if (e.target === modalEl) close();
   });
 
+  artToggle.addEventListener('click', (e) => {
+    const button = e.target.closest('[data-art-mode]');
+    if (!button || !activePlayer?.hasDualArt) return;
+    if (flipped) toggleFlip();
+    setArtMode(button.dataset.artMode);
+  });
+
   cutinBtn.addEventListener('click', () => {
-    if (!activePlayer) return;
-    close();
-    triggerComicCutin({
-      mainText: `王牌觉醒 · ${activePlayer.trait}!!`,
-      kickerText: `${activePlayer.nameEn} #${activePlayer.num} // ${activePlayer.traitEn}`,
-      art: activePlayer.art || '/assets/coach-eyecatch.webp',
-      side: 'home',
-    });
+    if (activePlayer) playUltimateCutinPreview(activePlayer);
   });
 
   return { open, close };
@@ -116,7 +134,7 @@ export function createCardsView(root, ctx) {
         : [...starters, ...bench];
 
     root.innerHTML = `
-      <div class="section-header-row">
+      <div class="section-header-row cards-header">
         <div>
           <h1 class="extruded-wordmark section-heading">ROSTER CARDS // 王牌球员卡库</h1>
         </div>
@@ -135,7 +153,7 @@ export function createCardsView(root, ctx) {
           .map(
             (p) => `
             <div class="card-shell" data-player-id="${escapeHtml(p.id)}" role="button" tabindex="0" aria-label="检视 ${escapeHtml(p.nameCn)} 卡牌">
-              ${renderCardFrontHTML(p, { includeSheen: false })}
+              ${renderCardFrontHTML(p, { artMode: 'action' })}
             </div>`
           )
           .join('')}
@@ -144,7 +162,7 @@ export function createCardsView(root, ctx) {
       <div class="ink-dock" style="margin-top:22px;padding:14px 18px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
           <strong class="display" style="font-size:19px;color:var(--accent);">卡牌工艺 · MATTE PRINT RESTRAINT</strong>
-          <span style="font-size:13.5px;color:var(--ink-muted);">列表墙保持复古哑光孔版卡纸质感（斜切 5:7 轮廓 + 64 射线爆发 + 首发手绘立绘 / 替补赛璐璐球衣纹章）；点击进入 3D 检视模式解锁 Z 轴视差、斜向烫金扫光与 180° 球探雷达。</span>
+          <span style="font-size:13.5px;color:var(--ink-muted);">首发换上球衣动作立绘。点击卡牌切换原画、翻看球探雷达，或预览球员的招牌大招。</span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <span class="num" style="background:linear-gradient(90deg,#b98118,#fff0b8,#ff9fb4,#86cdfa);color:var(--ink);padding:4px 10px;font-size:12px;border:2px solid var(--ink);">90+ PRISMATIC</span>

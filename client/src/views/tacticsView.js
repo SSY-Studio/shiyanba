@@ -10,12 +10,14 @@ import {
   LNSY_VENUES,
 } from '@shared/basketball-constants.js';
 import { api } from '../api/client.js';
+import { playUltimateCutinPreview } from './ultimateOverlay.js';
 import {
   escapeHtml,
   normalizePlayer,
   PLAY_DIAGRAMS,
   renderHalfCourtSVG,
   renderJerseyCrestSVG,
+  renderStarterUltimates,
   triggerComicCutin,
   triggerComicPop,
 } from './helpers.js';
@@ -131,14 +133,15 @@ export function createTacticsView(root, ctx) {
       const coords = diagram.positions[posKey] || { x: 50, y: 50 };
       const isSel = selectedStarterIdx === idx;
       const dropCls = dropSlotIdx === idx ? 'slot-drop' : '';
-      const portrait = p.art
-        ? `<img src="${escapeHtml(p.art)}" alt="${escapeHtml(p.nameCn)}" />`
+      const art = p.actionArt || p.classicArt;
+      const portrait = art
+        ? `<img src="${escapeHtml(art)}" alt="${escapeHtml(p.nameCn)}" />`
         : `<div style="width:100%;height:100%;padding:6px 4px 20px;background:var(--ink-card);">${renderJerseyCrestSVG(p)}</div>`;
       return `
         <div class="court-token ${isSel ? 'is-active' : ''} ${dropCls}"
              data-starter-idx="${idx}"
              style="left:${coords.x}%;top:${coords.y}%;"
-             title="点击与其他首发互换位置，或先点下方替补再点此处换人">
+             title="⚡ ${escapeHtml(p.ultName)} · 判定：${escapeHtml(p.ultTrigger)}&#10;点击与其他首发互换位置，或先点下方替补再点此处换人">
           <div class="token-frame">
             ${portrait}
             <span class="token-pos-pill">${posKey}</span>
@@ -231,6 +234,14 @@ export function createTacticsView(root, ctx) {
             </div>
             <div class="bench-grid">${benchHTML}</div>
           </div>
+
+          <section class="ink-dock starter-arsenal">
+            <div class="dock-head">
+              <h2 class="dock-title">首发王牌大招情报</h2>
+              <span class="dock-sub">STARTERS ULTIMATE ARSENAL</span>
+            </div>
+            ${renderStarterUltimates(starters, true)}
+          </section>
         </div>
 
         <!-- Right: Playbook, Intensity & LNSY Home Court Venue -->
@@ -423,6 +434,10 @@ export function createTacticsView(root, ctx) {
         selectedBenchId = selectedBenchId === bid ? null : bid;
         render();
       });
+    });
+
+    root.querySelectorAll('[data-ult-preview]').forEach((btn) => {
+      btn.addEventListener('click', () => playUltimateCutinPreview(starters[Number(btn.dataset.ultPreview)]));
     });
 
     // Wire drill cut-in

@@ -10,7 +10,10 @@ import {
   INTENSITY_LEVELS,
   MATCH_RULES,
   POSITIONS,
+  ULTIMATE_RULES,
+  getUltimateForPlayer,
 } from '@shared/basketball-constants.js';
+import { createUltimateOverlay } from './ultimateOverlay.js';
 import { MatchRenderer3D } from '../campus/matchRenderer3D.js';
 import '../styles/pro-analytics.css';
 import {
@@ -89,6 +92,7 @@ export function createLiveMatchView(root, ctx) {
   const contacts = new Set();
   const events = [];
   const pendingCallouts = [];
+  let pendingUltimateShot = null;
   let eventsChanged = false;
   const shots = new Map();
   let lastSnapshotShot;
@@ -99,6 +103,16 @@ export function createLiveMatchView(root, ctx) {
   let plateMode = 'dusk';       // 'day' | 'dusk' | 'night'
   let risograph = true;
   let selectedBenchId = null;
+  let selectedAwakenId = null;
+  let hoveredStarterId = null;
+  let soundMuted = false;
+  let currentSpeed = 1;
+  let simToEnd = false;
+  let ultimateOverlay = null;
+  let activeUltimate = null;
+  const handledUltimates = new Set();
+  const recentUltimates = new Map();
+  let toastTimer;
   let finalReportId = null;
 
   // Live feeds & timers
@@ -180,6 +194,7 @@ export function createLiveMatchView(root, ctx) {
               <button class="hud-tool-btn active" data-plate="dusk">暮</button>
               <button class="hud-tool-btn" data-plate="night">夜</button>
               <button class="hud-tool-btn active" id="btn-riso-toggle" title="切换 4-Plate 孔版漫画 / 写实校园">孔版</button>
+              <button class="hud-tool-btn active" id="btn-sound-toggle" title="开关大招与赛场音效">🔊 音效</button>
               <span class="hud-tool-sep"></span>
               <button class="hud-tool-btn" data-speed="0">⏸</button>
               <button class="hud-tool-btn active" data-speed="1">1×</button>
@@ -255,11 +270,17 @@ export function createLiveMatchView(root, ctx) {
                 <select id="live-def-select" class="hud-mini-select" aria-label="临场防守策略">${defOptions}</select>
               </div>
 
+              <div class="hud-awaken-preview" id="hud-awaken-preview" title="悬停首发查看大招，点击锁定或取消觉醒人选">
+                <div><span id="awaken-player"></span><span id="awaken-kind"></span></div>
+                <div><span id="awaken-trigger"></span><span id="awaken-ready"></span></div>
+                <div class="hud-energy-track"><div id="awaken-fill"></div></div>
+              </div>
               <div class="hud-console-actions">
                 <button class="hud-act-btn" id="btn-live-pad">改站位</button>
                 <button class="hud-act-btn" id="btn-live-timeout">叫暂停 <span class="num" id="live-to-count">3</span></button>
                 <button class="hud-act-btn" id="btn-live-skill">⚡ 王牌觉醒 <span class="num" id="live-skill-pct">0%</span></button>
               </div>
+              <div class="hud-awaken-toast" role="status" hidden></div>
             </div>
           </div>
 
@@ -288,6 +309,15 @@ export function createLiveMatchView(root, ctx) {
     `;
 
     dom = {
+      stageRoot: root.querySelector('#live-stage-root'),
+      soundBtn: root.querySelector('#btn-sound-toggle'),
+      awakenPreview: root.querySelector('#hud-awaken-preview'),
+      awakenPlayer: root.querySelector('#awaken-player'),
+      awakenKind: root.querySelector('#awaken-kind'),
+      awakenTrigger: root.querySelector('#awaken-trigger'),
+      awakenReady: root.querySelector('#awaken-ready'),
+      awakenFill: root.querySelector('#awaken-fill'),
+      awakenToast: root.querySelector('.hud-awaken-toast'),
       canvasHost: root.querySelector('#live-canvas-host'),
       worldLayer: root.querySelector('#live-world-layer'),
       hudLayer: root.querySelector('#live-hud-layer'),
@@ -391,10 +421,25 @@ export function createLiveMatchView(root, ctx) {
       btn.hidden = true;
       btn.innerHTML = `<span class="hud-ball-dot" title="当前持球" hidden></span><span class="hud-mood-badge"></span>
         <div class="hud-card-head"><span class="hud-card-num"></span><span class="hud-card-pos"></span><span class="rating-pill"></span></div>
-        <div class="hud-card-name"></div><div class="hud-card-pts"></div>
+        <div class="hud-card-player"><span class="hud-card-name"></span>
+          ${bench ? '' : '<span class="hud-ready-spark" hidden>⚡</span>'}</div>
+        ${bench ? '' : '<span class="hud-awakened-badge" hidden></span>'}
+        <div class="hud-card-pts"></div>
         <div class="hud-stamina-track"><div class="hud-stamina-fill"></div></div>`;
       row.appendChild(btn);
+      if (!bench) {
+        btn.addEventListener('pointerenter', (e) => {
+          if (e.pointerType === 'touch' || selectedBenchId) return;
+          hoveredStarterId = btn.dataset.liveStarter;
+          updateAwakenPreview();
+        });
+        btn.addEventListener('pointerleave', () => {
+          hoveredStarterId = null;
+          updateAwakenPreview();
+        });
+      }
       return {
+        spark: btn.querySelector('.hud-ready-spark'), badge: btn.querySelector('.hud-awakened-badge'),
         btn, numEl: btn.querySelector('.hud-card-num'), posEl: btn.querySelector('.hud-card-pos'),
         nameEl: btn.querySelector('.hud-card-name'), ptsEl: btn.querySelector('.hud-card-pts'),
         rtgEl: btn.querySelector('.rating-pill'), stamFillEl: btn.querySelector('.hud-stamina-fill'),
@@ -472,6 +517,24 @@ export function createLiveMatchView(root, ctx) {
   }
 
   function wireControls() {
+    const syncSound = () => {
+      dom.soundBtn.textContent = soundMuted ? '🔇 静音' : '🔊 音效';
+      dom.soundBtn.classList.toggle('active', !soundMuted);
+      dom.soundBtn.setAttribute('aria-pressed', String(!soundMuted));
+      renderer?.setSoundMuted(soundMuted);
+    };
+    try {
+      soundMuted = localStorage.getItem('cb_sound_muted') === '1';
+    } catch { /* Storage can be unavailable in private browsing. */ }
+    syncSound();
+    dom.soundBtn.addEventListener('click', () => {
+      soundMuted = !soundMuted;
+      syncSound();
+      try {
+        localStorage.setItem('cb_sound_muted', soundMuted ? '1' : '0');
+      } catch { /* Keep the in-memory preference. */ }
+    });
+    window.addEventListener('keydown', onCinemaKey, true);
     // Clean Mode
     const btnClean = root.querySelector('#btn-clean-mode');
     btnClean?.addEventListener('click', () => {
@@ -509,7 +572,13 @@ export function createLiveMatchView(root, ctx) {
     });
     dom.startersRow.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-live-starter]');
-      if (!btn || !selectedBenchId) return;
+      if (!btn || !latestSnap) return;
+      if (!selectedBenchId) {
+        const id = btn.dataset.liveStarter;
+        selectedAwakenId = selectedAwakenId === id ? null : id;
+        renderRosterCards(latestSnap);
+        return;
+      }
       socket?.substitute(btn.dataset.liveStarter, selectedBenchId);
       selectedBenchId = null;
       triggerComicPop('实时换人指令!!', btn.getBoundingClientRect());
@@ -550,6 +619,8 @@ export function createLiveMatchView(root, ctx) {
     root.querySelectorAll('[data-speed]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const simSpeed = Number(btn.dataset.speed);
+        currentSpeed = simSpeed;
+        if (simSpeed >= 4) ultimateOverlay.skip();
         dom.speeds.forEach((b) => toggle(b, 'active', b === btn));
         socket?.setSpeed(simSpeed);
       });
@@ -557,6 +628,8 @@ export function createLiveMatchView(root, ctx) {
 
     // Sim to end
     root.querySelector('#btn-sim-end')?.addEventListener('click', () => {
+      simToEnd = true;
+      ultimateOverlay.skip();
       socket?.simToEnd();
     });
 
@@ -624,12 +697,46 @@ export function createLiveMatchView(root, ctx) {
 
     // Ace Awakening ("王牌觉醒")
     dom.skillBtn?.addEventListener('click', () => {
-      const homePlayers = flattenSnapPlayers(latestSnap).filter((p) => (p.side || 'home') === 'home');
-      const star = [...homePlayers].sort((a, b) => (b.skillEnergy ?? b.ovr ?? 0) - (a.skillEnergy ?? a.ovr ?? 0))[0];
-      if (star) {
+      const star = awakenTarget();
+      if (!star) return;
+      const energy = energyOf(star);
+      if (energy >= ULTIMATE_RULES.awakenCost) {
+        dom.awakenToast.hidden = true;
         socket?.triggerSkill(star.id);
+        return;
       }
+      dom.awakenToast.textContent = `需积累至 ${ULTIMATE_RULES.awakenCost}% 能量方可觉醒 (当前 ${Math.floor(energy)}%)`;
+      dom.awakenToast.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { dom.awakenToast.hidden = true; }, 1800);
     });
+  }
+
+  function energyOf(p) {
+    return Math.max(0, Math.min(100, p.energy ?? p.skillEnergy ?? 0));
+  }
+
+  function awakenTarget(home = flattenSnapPlayers(latestSnap).filter((p) => p.side !== 'away')) {
+    const find = (id) => id && home.find((p) => String(p.id) === id);
+    return find(hoveredStarterId) || find(selectedAwakenId) ||
+      home.reduce((best, p) => !best || energyOf(p) > energyOf(best) ? p : best, null);
+  }
+
+  function updateAwakenPreview(home) {
+    const star = awakenTarget(home);
+    if (!star) return;
+    const ult = getUltimateForPlayer(star);
+    const energy = Math.floor(energyOf(star));
+    const ready = energy >= ULTIMATE_RULES.awakenCost;
+    const num = star.num ?? star.jerseyNum ?? star.jersey;
+    setText(dom.awakenPlayer, `#${num} ${star.nameCn} · ⚡ ${star.ultName || ult.nameCn}`);
+    setText(dom.awakenKind, (star.ultKind || ult.kind) === 'guard' ? '防守绝技' : '进攻大招');
+    setText(dom.awakenTrigger, `判定：${star.ultTrigger || ult.triggerSummary}`);
+    setText(dom.awakenReady, ready ? '可觉醒!' : `${energy} / ${ULTIMATE_RULES.awakenCost}`);
+    setWidth(dom.awakenFill, energy);
+    setText(dom.skillPct, energy + '%');
+    toggle(dom.awakenPreview, 'is-ready', ready);
+    toggle(dom.skillBtn, 'skill-ready', ready);
   }
 
   function flattenSnapPlayers(snap) {
@@ -645,6 +752,9 @@ export function createLiveMatchView(root, ctx) {
     if (!renderer || !snap) return;
     renderer.applySnapshot({
       ...snap,
+      // Never let an old snapshot restart a locally skipped sequence during GPU startup.
+      activeUltimate: handledUltimates.has(snap.activeUltimate?.ultEventId) && !activeUltimate
+        ? null : snap.activeUltimate,
       homeColor: snap.homeColor || snap.homeTeam?.color || homeTeam.primaryColor || '#e2311f',
       awayColor: snap.awayColor || snap.awayTeam?.color || awayTeam.primaryColor || '#1b56e0',
     });
@@ -679,7 +789,7 @@ export function createLiveMatchView(root, ctx) {
     dom.pbpFeed.innerHTML = pbpLines
       .map(
         (l) => `
-        <div class="hud-pbp-line side-${escapeHtml(l.side || 'home')}">
+        <div class="hud-pbp-line side-${escapeHtml(l.side || 'home')}${l.tag === '⚡ 大招' ? ' is-ultimate' : ''}">
           <span class="hud-pbp-tag">${escapeHtml(l.tag)}</span>
           <span>${escapeHtml(l.text)}</span>
         </div>`
@@ -798,6 +908,18 @@ export function createLiveMatchView(root, ctx) {
     toggle(btn, 'is-carrier', !!carrier);
     toggle(btn, 'is-selected', bench && selectedBenchId === id);
     toggle(btn, 'is-sub-target', !bench && !!selectedBenchId);
+    if (!bench) {
+      const hot = !!player.awakened || (player.hot ?? 0) > 0;
+      const ready = player.ultReady || (player.skillEnergy ?? player.energy ?? 0) >= ULTIMATE_RULES.awakenCost;
+      const locked = id === selectedAwakenId && !selectedBenchId;
+      toggle(btn, 'is-awaken-target', locked);
+      toggle(btn, 'is-awakened', hot);
+      if (changed(btn, 'locked', locked)) btn.setAttribute('aria-pressed', String(locked));
+      if (changed(btn, 'hot', hot)) card.badge.hidden = !hot;
+      if (hot) setText(card.badge, `★ 觉醒 ×${player.hot || 1}`);
+      if (changed(btn, 'ready', ready)) card.spark.hidden = !ready;
+      if (changed(btn, 'energy', energyOf(player))) btn.title = `点击锁定觉醒人选 · 能量 ${Math.floor(energyOf(player))}%`;
+    }
     if (ballDotEl.hidden === !!carrier) ballDotEl.hidden = !carrier;
     setText(numEl, '#' + (player.num ?? player.jerseyNum ?? player.jersey ?? '–'));
     setText(posEl, player.pos || player.position || '');
@@ -822,6 +944,9 @@ export function createLiveMatchView(root, ctx) {
     const bench = snap.homeBench ?? userBenchList.filter((p) => !snapById.has(String(p.id)));
     const selected = selectedBenchId && bench.find((p) => String(p.id) === selectedBenchId);
     if (!selected) selectedBenchId = null;
+    if (!home.some((p) => String(p.id) === selectedAwakenId)) selectedAwakenId = null;
+    if (selected || !home.some((p) => String(p.id) === hoveredStarterId)) hoveredStarterId = null;
+    updateAwakenPreview(home);
     if (changed(dom.subHint, 'show', !!selected)) dom.subHint.style.display = selected ? 'block' : 'none';
     if (selected) setText(dom.subHint, `换人就绪 · 点击首发换上 #${selected.num ?? selected.jerseyNum} ${selected.nameCn || '替补'}`);
     for (let i = 0; i < 5; i++) {
@@ -840,8 +965,82 @@ export function createLiveMatchView(root, ctx) {
     };
     events.push(entry);
     eventsChanged = true;
-    if (events.length > 300) events.shift();
+    if (events.length > 300) {
+      // Frequent contact frames must not evict the match's signature plays.
+      const oldest = events.findIndex((item) => !item.isUltimate && item.category !== 'skill');
+      events.splice(Math.max(0, oldest), 1);
+    }
     if (tab === 'events') renderDrawer();
+    return entry;
+  }
+
+  function onCinemaKey(e) {
+    if (e.key !== 'Escape' || !ultimateOverlay?.isBlocking()) return;
+    e.stopImmediatePropagation();
+    ultimateOverlay.skip();
+  }
+
+  function acknowledgeUltimate(ev) {
+    // skipUltimateVfx may synchronously call back with 'done'.
+    if (activeUltimate !== ev) return;
+    activeUltimate = null;
+    socket?.ultimateDone(ev.ultEventId);
+    const recent = recentUltimates.get(String(ev.playerId));
+    if (recent) recent.at = performance.now();
+  }
+
+  function driveUltimate(ev) {
+    renderer?.triggerUltimateVfx(ev, (state) => {
+      if (activeUltimate !== ev) return;
+      if (state.phase === 'done') {
+        ultimateOverlay.completeFrom3D(state.skipped);
+        acknowledgeUltimate(ev);
+      } else {
+        ultimateOverlay.syncPhase(state.phase, state.progress);
+      }
+    });
+  }
+
+  function handleUltimate(ev) {
+    if (!ev?.ultEventId || handledUltimates.has(ev.ultEventId)) return;
+    if (activeUltimate) ultimateOverlay.skip();
+    handledUltimates.add(ev.ultEventId);
+    activeUltimate = ev;
+    const headline = `${ev.playerName} · ${ev.skillName} · ${ev.outcomeHeadline}`;
+    const entry = logEvent({ ...ev, type: 'ultimate', isUltimate: true, tag: '⚡ 大招',
+      headline, detail: ev.outcomeDetail });
+    recentUltimates.set(String(ev.playerId), { entry, at: performance.now() });
+    pushPbpLine(ev.side, entry.tag, `${headline} ${ev.statTag}`);
+
+    if ((latestSnap?.speed ?? currentSpeed) >= 4 || currentSpeed >= 4 ||
+        simToEnd || latestSnap?.simToEnd || finalReportId || latestSnap?.status === 'final') {
+      ultimateOverlay.flashCompact(ev);
+      acknowledgeUltimate(ev);
+      return;
+    }
+    ultimateOverlay.start(ev, {
+      onSkip() {
+        renderer?.skipUltimateVfx();
+        acknowledgeUltimate(ev);
+      },
+      onComplete: () => acknowledgeUltimate(ev),
+    });
+    driveUltimate(ev);
+  }
+
+  function pairedUltimate(ev) {
+    if (ev.category !== 'skill') return null;
+    const recent = recentUltimates.get(String(ev.playerId));
+    if (!recent) return null;
+    const { entry, at } = recent;
+    // The engine may wait for cinema completion before logging the actual shot.
+    if (activeUltimate?.ultEventId !== entry.ultEventId && performance.now() - at > 3000) return null;
+    const matches = ev.skillName ? ev.skillName === entry.skillName : ev.headline?.includes(entry.skillName);
+    if (!matches) return null;
+    recentUltimates.delete(String(ev.playerId));
+    if (ev.score) entry.score = ev.score;
+    if (ev.clock != null) entry.clock = ev.clock;
+    eventsChanged = true;
     return entry;
   }
 
@@ -887,7 +1086,14 @@ export function createLiveMatchView(root, ctx) {
 
   function applySnapshotToHud(snap) {
     if (!snap) return;
+    pendingUltimateShot = null;
     latestSnap = snap;
+    currentSpeed = snap.speed ?? currentSpeed;
+    if (currentSpeed >= 4 || snap.simToEnd || snap.status === 'final') {
+      if (activeUltimate) ultimateOverlay.skip();
+    } else if (snap.activeUltimate?.ultEventId) {
+      handleUltimate(snap.activeUltimate);
+    }
     // Older callout frames omit clock and score. The next tick includes the play.
     if (pendingCallouts.length) {
       for (const { entry, payload } of pendingCallouts) {
@@ -928,9 +1134,6 @@ export function createLiveMatchView(root, ctx) {
     if (tac.intensity != null) dom.intensity.forEach((b) => toggle(b, 'active', +b.dataset.liveInt === +tac.intensity));
     if (snap.speed != null) dom.speeds.forEach((b) => toggle(b, 'active', +b.dataset.speed === +snap.speed));
     setText(dom.toCount, snap.timeouts?.home ?? 3);
-    const energy = Math.min(100, Math.round(home.reduce((best, p) => Math.max(best, p.skillEnergy ?? p.energy ?? 0), snap.skillEnergy?.home ?? 0)));
-    setText(dom.skillPct, energy + '%');
-    toggle(dom.skillBtn, 'skill-ready', energy >= 100);
     renderRosterCards(snap, home);
     const recent = snap.liveAnalytics?.recentShots;
     if (Array.isArray(recent) && recent.length) {
@@ -1023,6 +1226,7 @@ export function createLiveMatchView(root, ctx) {
   }
 
   function showFinalPoster(ev) {
+    ultimateOverlay.skip();
     ctx.closeDareModal();
     finalReportId = ev.reportId || ev.matchId || matchId;
     const hScore = Number(ev.homeScore ?? ev.score?.home ?? latestSnap?.score?.home ?? 0);
@@ -1066,6 +1270,9 @@ export function createLiveMatchView(root, ctx) {
     prevHudState = new WeakMap();
     formationPadOpen = false;
     selectedBenchId = null;
+    selectedAwakenId = hoveredStarterId = null;
+    currentSpeed = 1;
+    simToEnd = false;
     finalReportId = null;
     pbpLines = [];
 
@@ -1080,24 +1287,30 @@ export function createLiveMatchView(root, ctx) {
     }
 
     buildShell();
+    ultimateOverlay = createUltimateOverlay(dom.stageRoot);
     wireControls();
 
     // Sync initial plate button active state
     root.querySelectorAll('[data-plate]').forEach((b) => b.classList.toggle('active', b.dataset.plate === plateMode));
 
-    if (opts.initialSnapshot) applySnapshotToHud(opts.initialSnapshot);
-
     // Start receiving snapshots while the GPU initializes.
     socket = connectMatchSocket(matchId, {
       onSnapshot(snap) {
         if (!current()) return;
-        applySnapshotToHud(snap);
         applySnapshotToRenderer(snap);
+        applySnapshotToHud(snap);
+      },
+      onUltimate(ev) {
+        if (current()) handleUltimate(ev);
       },
       onCallout(ev) {
         if (!current()) return;
-        const entry = logEvent(ev);
+        const paired = pairedUltimate(ev);
+        // A resolved shot follows its skill callout in the same simulation tick.
+        pendingUltimateShot = paired;
+        const entry = paired || logEvent(ev);
         if (!ev.score || ev.clock == null) pendingCallouts.push({ entry, payload: ev });
+        if (paired) return;
         show3TierCallout(ev);
         pushPbpLine(ev.side || 'home', ev.category || '战况', ev.headline || ev.detail || '');
         if (ev.popText && ev.category !== 'score') {
@@ -1126,10 +1339,18 @@ export function createLiveMatchView(root, ctx) {
       onShotEvent(ev) {
         if (!current()) return;
         rememberShot(ev);
-        const last = events[events.length - 1];
+        const ult = pendingUltimateShot;
+        pendingUltimateShot = null;
+        const pairedShot = ult && (
+          (ult.playerId === ev.playerId && ult.outcomeTag === (ev.made ? 'made' : 'miss')) ||
+          (ult.targetId === ev.playerId && (ev.made
+            ? ult.outcomeTag === 'beaten' && ult.source !== 'coach_awaken'
+            : ult.outcomeTag === 'block'))
+        );
+        const last = pairedShot ? ult : events[events.length - 1];
         const score = { ...latestSnap?.score };
         if (ev.made && ev.side && score[ev.side] != null) score[ev.side] += Number(ev.points || 0);
-        if (ev.made && last?.category === 'score' && last.playerId === ev.playerId) {
+        if (pairedShot || (ev.made && last?.category === 'score' && last.playerId === ev.playerId)) {
           Object.assign(last, { xPts: ev.xPts, clock: ev.clock ?? last.clock, score: ev.score ?? score });
           const pending = pendingCallouts[pendingCallouts.length - 1];
           if (pending?.entry === last) pendingCallouts.pop();
@@ -1154,6 +1375,7 @@ export function createLiveMatchView(root, ctx) {
       },
     });
 
+    if (opts.initialSnapshot) applySnapshotToHud(opts.initialSnapshot);
     let instance;
     try {
       instance = new MatchRenderer3D({
@@ -1165,6 +1387,7 @@ export function createLiveMatchView(root, ctx) {
         onFrame: handleRendererFrame,
       });
       await instance.init();
+      instance.setSoundMuted(soundMuted);
       if (!current()) {
         instance.dispose();
         return;
@@ -1174,6 +1397,7 @@ export function createLiveMatchView(root, ctx) {
       renderer.setPlateMode(plateMode);
       renderer.setRisograph(risograph);
       applySnapshotToRenderer(latestSnap);
+      if (activeUltimate) driveUltimate(activeUltimate);
     } catch (err) {
       instance?.dispose();
       if (!current()) return;
@@ -1186,6 +1410,13 @@ export function createLiveMatchView(root, ctx) {
   function unmount() {
     document.body.classList.remove('is-live-match');
     window.removeEventListener('resize', invalidateRects);
+    window.removeEventListener('keydown', onCinemaKey, true);
+    clearTimeout(toastTimer);
+    ultimateOverlay?.skip();
+    ultimateOverlay?.dispose();
+    ultimateOverlay = activeUltimate = null;
+    handledUltimates.clear();
+    recentUltimates.clear();
     clearTimeout(drawerTimer);
     drawerTimer = null;
     contacts.clear();
@@ -1193,6 +1424,7 @@ export function createLiveMatchView(root, ctx) {
     lastSnapshotShot = null;
     snapById.clear();
     events.length = pendingCallouts.length = 0;
+    pendingUltimateShot = null;
     eventsChanged = false;
     ctx.closeDareModal();
     latestSnap = null;

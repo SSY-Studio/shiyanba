@@ -330,6 +330,19 @@
   margin-right: 5px;
 }
 .event-tag.score { background: var(--accent); }
+.event-tag.ultimate {
+  background: var(--accent);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  white-space: nowrap;
+}
+.event-ult-stat { color: var(--accent); font-size: 16px; margin-right: 4px; }
+.event-ult-detail { display: block; color: var(--ink-muted); font-size: 12px; margin-top: 3px; }
+.pro-filters [data-event-filter="ultimate"][aria-pressed="false"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--ink);
+}
 .event-tag.contact { background: #b9a0ed; }
 .event-tag.pause { background: var(--dv-rate-low); }
 .pro-event small { display: block; font: 600 14px/1.5 var(--font-num); color: var(--ink-muted); }

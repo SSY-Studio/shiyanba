@@ -19,6 +19,8 @@ import {
   PLAY_DIAGRAMS,
   renderHalfCourtSVG,
   renderJerseyCrestSVG,
+  renderUltimateKind,
+  renderStarterUltimates,
   triggerComicPop,
 } from './helpers.js';
 
@@ -131,8 +133,9 @@ export function createPrematchView(root, ctx) {
     const home = getHomeTeam();
     const away = getOpponentTeam();
     const rivalTeams = (state?.teams || []).map(normalizeTeam).filter((t) => t.id !== userTeamId);
-    const awayRoster = (scoutData?.roster || scoutData?.starters || []).map(normalizePlayer);
-    const awayAce = awayRoster[0] || {
+    const awayRoster = (scoutData?.roster || scoutData?.starters || []).slice(0, 5).map(normalizePlayer);
+    const homeAce = starters[0];
+    const awayAce = awayRoster.find((p) => p.hasSignatureUlt) || awayRoster[0] || {
       num: 10,
       nameCn: `${away.shortName}王牌`,
       pos: 'SF',
@@ -140,6 +143,12 @@ export function createPrematchView(root, ctx) {
       shards: [shadeHex(away.primaryColor, 0.55), away.primaryColor, '#0d1430', '#ffd34d'],
     };
 
+    const rivalArt = awayAce.actionArt || awayAce.ultArt;
+    const clashTag = (player, label) => player?.ultName ? `
+      <div class="duel-ult-tag">
+        <span>⚡ ${label}：${escapeHtml(player.ultName)}</span>
+        <span>${escapeHtml(player.ultTrigger)}</span>
+      </div>` : '';
     const awayC1 = shadeHex(away.primaryColor, 0.72);
     const awayC2 = away.primaryColor || '#2f86e8';
     const venues = Object.values(LNSY_VENUES);
@@ -155,6 +164,7 @@ export function createPrematchView(root, ctx) {
           <div class="duel-team-kicker">HOME · 主场坐镇</div>
           <h1 class="duel-team-title">${escapeHtml(home.nameCn)}</h1>
           <div class="duel-team-meta">${home.wins}W - ${home.losses}L · ${escapeHtml(home.nameEn)}</div>
+          ${clashTag(homeAce, '主队王牌大招')}
         </div>
 
         <!-- Away Header (Right) + Opponent Switcher -->
@@ -172,13 +182,15 @@ export function createPrematchView(root, ctx) {
           </div>
           <h1 class="duel-team-title">${escapeHtml(away.nameCn)}</h1>
           <div class="duel-team-meta">${away.wins}W - ${away.losses}L · ${escapeHtml(away.nameEn)}</div>
+          ${clashTag(awayAce, '警戒对手大招')}
         </div>
 
         <!-- Sliding Cel-Shaded Graphics with Alternating Sway -->
         <div class="duel-graphic-left">
-          <img src="/assets/player-pg.webp" alt="${escapeHtml(home.nameCn)} 王牌 #7 陆燃" />
+          <img src="${escapeHtml(homeAce?.actionArt || '/assets/ult/ult-pg.webp')}" alt="${escapeHtml(homeAce?.nameCn || home.nameCn)}" />
         </div>
         <div class="duel-graphic-right">
+          ${rivalArt ? `<img src="${escapeHtml(rivalArt)}" alt="${escapeHtml(awayAce.nameCn)}" onerror="this.remove()" />` : ''}
           ${renderJerseyCrestSVG(awayAce, away.primaryColor)}
         </div>
 
@@ -277,6 +289,7 @@ export function createPrematchView(root, ctx) {
     const playList = playTab === 'offense' ? Object.values(OFFENSIVE_PLAYS) : Object.values(DEFENSIVE_SCHEMES);
 
     const oppRoster = (scoutData?.roster || scoutData?.starters || []).map(normalizePlayer).slice(0, 5);
+    const awayAce = oppRoster.find((p) => p.hasSignatureUlt) || oppRoster[0];
     const dailyMods = scoutData?.dailyModifiers || scoutData?.daily_modifiers || [];
     const keyThreats = scoutData?.keyThreats || scoutData?.key_threats || [];
     const projWin = Math.round(Number(scoutData?.projectedWinPct ?? 56));
@@ -357,6 +370,10 @@ export function createPrematchView(root, ctx) {
               )
               .join('')}
           </div>
+          <section class="prematch-ultimates">
+            <h3>我方首发大招触发条件</h3>
+            ${renderStarterUltimates(starters)}
+          </section>
         </div>
 
         <!-- Col 2: Dark Ink Formation/Playbook/Intensity Dock + Racing Tip-Off CTA -->
@@ -428,6 +445,10 @@ export function createPrematchView(root, ctx) {
                         </div>
                         <span class="num" style="font-size:18px;color:var(--red);text-align:right;">${p.ovr}</span>
                         <span class="scout-mood-dot" title="今日状态: ${escapeHtml(p.mood)}">${moodChar(p.mood)}</span>
+                        <div class="scout-ult-line">
+                          <span>${renderUltimateKind(p.ultKind, true)} ⚡ ${escapeHtml(p.ultName)}</span>
+                          <span>判定：${escapeHtml(p.ultTrigger)}</span>
+                        </div>
                       </div>`
                     )
                     .join('')
@@ -436,9 +457,10 @@ export function createPrematchView(root, ctx) {
           </div>
 
           ${
-            keyThreats.length
+            keyThreats.length || awayAce
               ? `<div style="background:var(--paper-bright);border:2.5px solid var(--ink);padding:8px 10px;margin-bottom:12px;font-size:12.5px;">
                   <strong class="display" style="color:var(--red);font-size:15px;display:block;margin-bottom:3px;">⚠ 重点盯防警告</strong>
+                  ${awayAce ? `<div class="scout-ace-alert">#${escapeHtml(awayAce.num)} ${escapeHtml(awayAce.nameCn)} · ⚡ ${escapeHtml(awayAce.ultName)}<br/>判定：${escapeHtml(awayAce.ultTrigger)}</div>` : ''}
                   ${keyThreats.map((th) => `<div>• ${escapeHtml(typeof th === 'string' ? th : th.text || th.desc || th.name)}</div>`).join('')}
                 </div>`
               : ''

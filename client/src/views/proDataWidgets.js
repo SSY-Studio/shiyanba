@@ -415,6 +415,7 @@ export function renderRatingsCourtHTML(homePlayers, awayPlayers, {
 
 function eventType(ev) {
   const tag = [ev.type, ev.category, ev.kind, ev.tag, ev.headline, ev.text].join(' ');
+  if (ev.type === 'ultimate' || ev.isUltimate || ev.category === 'skill' || /大招|王牌觉醒/.test(tag)) return 'ultimate';
   if (ev.type === 'contact') return 'contact';
   if (ev.category === 'turnover') return 'other';
   if (ev.category === 'score' || ev.type === 'score' || ev.made) return 'score';
@@ -430,11 +431,12 @@ export function renderEventsHTML(events, filter = 'all', newestFirst = false) {
     const freeThrows = ev.detail?.match?.(/\d+\s*罚\s*(\d+)\s*中/);
     return { ev, type: eventType(ev), ...periodClock(ev), freeThrows };
   }).filter(({ type, freeThrows }) => filter === 'all' || type === filter ||
+    (filter === 'contact' && type === 'ultimate') ||
     (filter === 'score' && Number(freeThrows?.[1]) > 0))
     .sort((a, b) => a.q - b.q || b.seconds - a.seconds);
   if (newestFirst) rows.reverse();
   return `<div class="pro-filters">
-    ${[['all', '全部'], ['score', '得分'], ['contact', '碰撞战术'], ['pause', '暂停犯规']].map(([key, label]) =>
+    ${[['all', '全部'], ['score', '得分'], ['ultimate', '⚡ 大招'], ['contact', '碰撞战术'], ['pause', '暂停犯规']].map(([key, label]) =>
       `<button data-event-filter="${key}" aria-pressed="${key === filter}">${label}</button>`).join('')}</div>
     <div class="pro-timeline">${rows.map(({ ev, type, q, seconds, freeThrows }) => {
       const clock = `${q > 4 ? 'OT' + (q - 4) : 'Q' + q} ${formatClock(seconds)}`;
@@ -442,12 +444,19 @@ export function renderEventsHTML(events, filter = 'all', newestFirst = false) {
       const a = ev.score?.away ?? ev.awayScore;
       const who = ev.playerName || ev.nameCn;
       const title = ev.text || ev.headline || ev.label || ev.detail || ev.category || '比赛回合';
-      const description = who && title.startsWith(who) ? title.slice(who.length).trim() : title;
-      const badge = who || ev.tag || ({ score: '得分', contact: '对抗', pause: '停表', other: '回合' })[type];
+      const ultimate = type === 'ultimate';
+      const description = ultimate
+        ? (ev.skillName ? [who, ev.skillName, ev.outcomeHeadline].filter(Boolean).join(' · ') : title)
+        : (who && title.startsWith(who) ? title.slice(who.length).trim() : title);
+      const badge = ultimate ? '⚡ 大招' : who || ev.tag || ({ score: '得分', contact: '对抗', pause: '停表', other: '回合' })[type];
+      const stat = ultimate && (ev.statTag || ev.popText);
+      const detail = ultimate && (ev.outcomeDetail || ev.detail);
       return `<article class="pro-event ${ev.side === 'away' ? 'away' : 'home'}">
         <time>${esc(clock)}${h != null && a != null ? `<b>${num(h)} – ${num(a)}</b>` : ''}</time>
         <div><span class="event-tag ${type}">${esc(badge)}</span>
+          ${stat ? `<span class="event-ult-stat num">${esc(stat)}</span>` : ''}
           ${esc(description)}${freeThrows && !title.includes(freeThrows[0]) ? ` · ${esc(freeThrows[0])}` : ''}${ev.xPts != null ? `<small>${num(ev.xPts).toFixed(2)} xPTS</small>` : ''}
+          ${detail && detail !== description ? `<span class="event-ult-detail">${esc(detail)}</span>` : ''}
         </div></article>`;
     }).join('') || '<p>暂无符合筛选条件的回合</p>'}</div>`;
 }

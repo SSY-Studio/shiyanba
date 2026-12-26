@@ -2,7 +2,7 @@
 // COURT BOSS // Shared UI Helpers, Normalizers, Cel Jersey Crests & Cards
 // ============================================================================
 
-import { POSITION_LABELS } from '@shared/basketball-constants.js';
+import { POSITION_LABELS, getUltimateForPlayer } from '@shared/basketball-constants.js';
 import { escapeHtml, normalizeAssetUrl } from './coreHelpers.js';
 export * from './coreHelpers.js';
 
@@ -30,7 +30,12 @@ export function normalizePlayer(raw) {
   const num = raw.num ?? raw.jerseyNum ?? raw.jersey_num ?? raw.jersey ?? 0;
   const nameCn = raw.nameCn || raw.name_cn || raw.name || '未知球员';
   const nameEn = raw.nameEn || raw.name_en || raw.englishName || `PLAYER #${num}`;
-  const art = normalizeAssetUrl(raw.art || raw.artUrl || raw.art_url || null);
+  const ult = getUltimateForPlayer(raw);
+  // A normalized player can be passed back through the wall, modal and card renderers.
+  const classicArt = normalizeAssetUrl('classicArt' in raw ? raw.classicArt : raw.art || raw.artUrl || raw.art_url || null);
+  const ultArt = normalizeAssetUrl(raw.ultArt || ult?.art || null);
+  const hasSignatureUlt = Boolean(ult?.playerId && String(ult.playerId) === String(raw.id));
+  const actionArt = (hasSignatureUlt || classicArt) ? ultArt : null;
 
   const ratings = raw.ratings || raw.attributes || {};
   const sht = Number(raw.sht ?? ratings.sht ?? ratings.shooting ?? Math.min(99, ovr - 2));
@@ -113,7 +118,22 @@ export function normalizePlayer(raw) {
     contractYears: Number(raw.contractYears ?? raw.contract_years ?? 3),
     isStarter: Boolean(raw.isStarter ?? raw.is_starter ?? (raw.lineupSlot != null && raw.lineupSlot >= 0)),
     lineupSlot: raw.lineupSlot ?? raw.lineup_slot ?? null,
-    art,
+    art: actionArt || classicArt,
+    classicArt,
+    actionArt,
+    hasDualArt: Boolean(classicArt && ultArt && classicArt !== ultArt),
+    hasSignatureUlt,
+    ultId: raw.ultId || ult.id,
+    ultName: raw.ultName || ult.nameCn,
+    ultEn: raw.ultEn || ult.nameEn,
+    ultTrigger: raw.ultTrigger || ult.triggerSummary,
+    ultKind: raw.ultKind || ult.kind,
+    ultTheme: raw.ultTheme || ult.theme,
+    ultArt,
+    ultDesc: raw.ultDesc || ult.desc,
+    ultPalette: raw.ultPalette || ult.palette,
+    ultOmenLine: raw.ultOmenLine || ult.omenLine,
+    ultOkHeadline: raw.ultOkHeadline || ult.okHeadline,
     tier,
     tierLabel: raw.tierLabel || getTierLabel(tier),
     shards,
@@ -335,7 +355,23 @@ function buildShardBackground(shards) {
   `;
 }
 
-export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag = "CRIMSON FLAME · '96" } = {}) {
+export function renderUltimateKind(kind, compact = false) {
+  const guard = kind === 'guard';
+  const label = guard ? (compact ? '防守' : '防守绝技') : (compact ? '进攻' : '进攻大招');
+  return `<span class="ult-kind ${guard ? 'guard' : 'attack'}">${label}</span>`;
+}
+
+export function renderStarterUltimates(starters, preview = false) {
+  return `<div class="starter-ult-list">${starters.map((p, idx) => `
+    <div class="starter-ult-row">
+      <span class="starter-ult-who"><span class="num">${preview ? escapeHtml(p.pos) + ' ' : ''}#${escapeHtml(p.num)}</span> ${escapeHtml(p.nameCn)}</span>
+      <span class="starter-ult-skill">${renderUltimateKind(p.ultKind, !preview)} ⚡ ${escapeHtml(p.ultName)}</span>
+      <span class="starter-ult-trigger">判定：${escapeHtml(p.ultTrigger)}</span>
+      ${preview ? `<button class="ult-preview-btn" data-ult-preview="${idx}" aria-label="预览${escapeHtml(p.nameCn)}的${escapeHtml(p.ultName)}">▶ 预览</button>` : ''}
+    </div>`).join('')}</div>`;
+}
+
+export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag = "CRIMSON FLAME · '96", artMode = 'action' } = {}) {
   const p = normalizePlayer(rawPlayer);
   const statsHTML = p.stats
     .map(
@@ -347,8 +383,11 @@ export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag =
     )
     .join('');
 
-  const artBlock = p.art
-    ? `<img src="${escapeHtml(p.art)}" alt="${escapeHtml(p.nameCn)} #${p.num}" loading="eager" />`
+  const art = artMode === 'classic' ? p.classicArt || p.actionArt : p.actionArt || p.classicArt;
+  const fallback = p.hasDualArt && art === p.actionArt
+    ? `data-classic-src="${escapeHtml(p.classicArt)}" onerror="this.onerror=null;this.src=this.dataset.classicSrc"` : '';
+  const artBlock = art
+    ? `<img src="${escapeHtml(art)}" alt="${escapeHtml(p.nameCn)} #${escapeHtml(p.num)}" loading="eager" ${fallback} />`
     : `<div style="width:76%;height:88%;display:flex;align-items:center;justify-content:center;">${renderJerseyCrestSVG(p)}</div>`;
 
   return `
@@ -378,7 +417,10 @@ export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag =
         <div class="card-console-top">
           <div class="card-ovr-spacer"></div>
           <div class="card-meta-right">
-            <span class="card-trait-pill">${escapeHtml(p.trait)}</span>
+            <div class="card-ability-row">
+              <span class="card-trait-pill" title="特性：${escapeHtml(p.trait)}">${p.trait === p.ultName ? (p.ultKind === 'guard' ? '防守绝技' : '进攻大招') : escapeHtml(p.trait)}</span>
+              <span class="card-ult-pill">⚡ ${escapeHtml(p.ultName)}</span>
+            </div>
             <div class="card-bio-line">${escapeHtml(p.nameCn)} · ${escapeHtml(p.bio)}</div>
           </div>
         </div>
@@ -494,8 +536,9 @@ export function renderCardBackHTML(rawPlayer) {
         <div class="tendency-list">${tendenciesHTML}</div>
 
         <div class="back-trait-box">
-          <strong>★ ${escapeHtml(p.trait)} // ${escapeHtml(p.traitEn)}</strong>
-          ${escapeHtml(p.traitDesc)}
+          <div>${renderUltimateKind(p.ultKind)} <strong>⚡ ${escapeHtml(p.ultName)}</strong> <span class="num">${escapeHtml(p.ultEn)}</span></div>
+          <div>判定：${escapeHtml(p.ultTrigger)}</div>
+          <span class="back-passive">★ ${escapeHtml(p.trait)}</span>
         </div>
 
         <div class="card-stat-strip">${careerHTML}</div>

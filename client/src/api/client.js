@@ -153,6 +153,7 @@ export function connectMatchSocket(matchId, handlers = {}) {
   const url = `${proto}//${window.location.host}/ws/match/${encodeURIComponent(matchId)}`;
   const ws = new WebSocket(url);
   const queue = [];
+  let recentUltimate;
 
   function dispatch(type, payload) {
     switch (type) {
@@ -162,7 +163,18 @@ export function connectMatchSocket(matchId, handlers = {}) {
       case WS_SERVER_EVENTS.CALLOUT:
         handlers.onCallout?.(payload);
         break;
+      case WS_SERVER_EVENTS.ULTIMATE:
+        if (handlers.onUltimate) {
+          recentUltimate = { playerId: payload.playerId, skillName: payload.skillName, at: performance.now() };
+          handlers.onUltimate(payload);
+        }
+        break;
       case WS_SERVER_EVENTS.CUTIN:
+        if (handlers.onUltimate && recentUltimate && performance.now() - recentUltimate.at <= 800 &&
+            payload.playerId === recentUltimate.playerId && payload.skillName === recentUltimate.skillName) {
+          recentUltimate = null;
+          break;
+        }
         handlers.onCutin?.(payload);
         break;
       case WS_SERVER_EVENTS.DARE_OFFER:
@@ -231,6 +243,9 @@ export function connectMatchSocket(matchId, handlers = {}) {
     },
     triggerSkill(playerId) {
       send(WS_CLIENT_COMMANDS.TRIGGER_SKILL, { playerId });
+    },
+    ultimateDone(ultEventId) {
+      send(WS_CLIENT_COMMANDS.ULTIMATE_DONE, ultEventId ? { ultEventId } : {});
     },
     resolveDare(dareId, accept) {
       send(WS_CLIENT_COMMANDS.RESOLVE_DARE, { dareId, accept });
