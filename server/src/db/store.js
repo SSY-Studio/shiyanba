@@ -1,4 +1,4 @@
-import { CBA_RULES } from '../../../shared/basketball-constants.js';
+import { CBA_RULES, getUltimateForPlayer, getVisualProfileForPlayer } from '../../../shared/basketball-constants.js';
 
 export function fail(message, status = 400, details = {}) {
   throw Object.assign(new Error(message), { status, ...details });
@@ -54,9 +54,18 @@ export function team(db, id) {
   return decode(row);
 }
 
+export function enrichPlayer(p) {
+  const ult = getUltimateForPlayer(p);
+  return {
+    ...p, ultId: ult.id, ultName: ult.nameCn, ultEn: ult.nameEn, ultTrigger: ult.triggerSummary,
+    ultKind: ult.kind, ultTheme: ult.theme, ultArt: ult.art, ultDesc: ult.desc,
+    visualProfileId: getVisualProfileForPlayer(p).id,
+  };
+}
+
 export function roster(db, teamId) {
   return db.prepare('SELECT * FROM players WHERE team_id IS ? ORDER BY lineup_slot, ovr DESC, id')
-    .all(teamId).map(decode);
+    .all(teamId).map(row => enrichPlayer(decode(row)));
 }
 
 export function teamInfo(t) {

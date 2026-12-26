@@ -17,7 +17,7 @@ court-boss/
 │   ├── src/
 │   │   ├── index.js                   # Express (port 3001) + WebSocketServer (/ws/match/:matchId) + 生产态托管 client/dist
 │   │   ├── db/{database.js,seed.js}   # SQLite schema & 8 队 80 球员 + 12 自由球员 + 选秀权 + 赛程 + 预置 G48 战报
-│   │   ├── engine/                    # tacticsMath.js, matchEngine.js (10Hz), tradeEngine.js (CBA), seasonEngine.js
+│   │   ├── engine/                    # tacticsMath.js, matchEngine.js (15 Hz), ultimates.js, tradeEngine.js, seasonEngine.js
 │   │   └── routes/                    # REST 路由实现
 │   └── tests/engine.test.js           # 全链路自动化测试 (npm --prefix server test)
 ├── client/                            # Vite 6 + Three.js 0.160.0 + Vanilla ES Modules
@@ -42,8 +42,8 @@ court-boss/
 ```mermaid
 flowchart LR
   DB["SQLite (node:sqlite)\n8 Teams / 80 Players / Matches"] <--> API["Express REST (:3001)\nLeague / Roster / Trade / Scout"]
-  DB <--> ENG["MatchEngine (10Hz)\nCOURT_SIM 28x15m Physics"]
-  ENG <-->|"WS /ws/match/:id\n6 Server Events / 8 Coach Cmds"| CLI["Frontend API Client\nclient/src/api/client.js"]
+  DB <--> ENG["MatchEngine (15 Hz)\nCOURT_SIM 28x15m Physics"]
+  ENG <-->|"WS /ws/match/:id\n7 Server Events / 9 Coach Cmds"| CLI["Frontend API Client\nclient/src/api/client.js"]
   API <-->|"Vite Proxy /api -> :3001"| CLI
   CLI --> HUD["Diegetic Manga HUD Views\nLobby / PreMatch / Live / Trade / Analytics"]
   CLI -->|"applySnapshot / triggerShotVfx"| R3D["MatchRenderer3D\nSim-to-LNSY Transform + 10 Toon Players"]
@@ -75,16 +75,42 @@ flowchart LR
 | 直播与战报 | `GET /api/match/:matchId/report` | 完整赛后广播级分析（`scoreboard, mvp, tugStats, shots, timeline, boxScore`） |
 | 直播与战报 | `GET /api/match/history` | 已完赛历史列表 |
 
+#### v3 球员与外观数据
+
+`shared/basketball-constants.js` 导出 `ULTIMATE_RULES`、`ULTIMATE_SKILLS`、`PLAYER_VISUAL_PROFILES`。
+`getUltimateForPlayer(player)` 先查显式 `ultId`，再查球员 ID 和位置，缺省使用控卫技能。
+`getVisualProfileForPlayer(player)` 支持球员 ID、`v01` 至 `v24` 和含 `visualProfileId` 的对象。未登记的球员按 ID 稳定映射到 24 份档案之一，转会后外观保持一致。
+
+`server/src/db/store.js` 的 `roster()` 在读取时调用 `enrichPlayer()`。因此 `GET /api/roster` 的首发和替补、`GET /api/scout/:teamId` 的球员名单、`GET /api/trade/market` 的各队阵容与自由球员，以及比赛引擎使用相同的九个字段。
+
+| 字段 | 含义 |
+|---|---|
+| `ultId`、`ultName`、`ultEn` | 技能 ID、中文名、英文名 |
+| `ultTrigger`、`ultKind`、`ultTheme` | 触发摘要、攻防类型、演出主题 |
+| `ultArt`、`ultDesc`、`visualProfileId` | 技能立绘路径、说明、外观档案 ID |
+
+原有 `art` 保留球员肖像路径或 `null`。数据库表结构和种子数据不变。
+
 ### 2.2 WebSocket 协议 (`ws://<host>/ws/match/:matchId`)
 - **Server → Client (`WS_SERVER_EVENTS`)**：
-  1. `match:snapshot`（10Hz）：时钟、比分、24s 进攻表、球权、3D 球轨迹、10 名球员位置/体力/情绪/能量、双方数据、犯规、暂停、气势、当前战术与场馆画板。
+  1. `match:snapshot`（15 Hz）包含时钟、比分、24s 进攻表、球权、3D 球轨迹、球员、双方数据、犯规、暂停、气势、当前战术、场馆画板和 `activeUltimate`。
   2. `match:callout`：三层漫画叙事提示 + 世界坐标拟声词弹窗 (`worldPos`, `popText`) + 球员气泡 (`speech`)。
   3. `match:cutin`：王牌必杀/战术切入横幅。
   4. `match:dare_offer`：末节/胶着/暂停时的限时生死豪赌挑战（带燃烧引线）。
   5. `match:shot_event`：出手命中/打铁 + 球网震荡/彩带/压哨 VFX 触发。
   6. `match:final`：终场哨响 + 持久化后的 `reportId`。
+  7. `WS_SERVER_EVENTS.ULTIMATE`（`match:ultimate`）携带大招双方、触发原因、世界坐标、结果和四段演出参数，随后仍发送兼容事件 `match:cutin`。完整字段见 `shared/protocol.js`。
 - **Client → Server (`WS_CLIENT_COMMANDS`)**：
-  `coach:speed` (`0|1|2|4`)、`coach:tactics`、`coach:timeout`、`coach:sub`、`coach:skill`、`coach:dare`、`coach:sim_end`、`coach:plate` (`day|dusk|night`)。
+  `coach:speed` (`0|1|2|4`)、`coach:tactics`、`coach:timeout`、`coach:sub`、`coach:skill`、`coach:dare`、`coach:sim_end`、`coach:plate` (`day|dusk|night`)、`coach:ult_done`。
+
+#### 直播快照与大招时序
+
+`publicPlayer(p)` 同时用于 `players`、`homeBench` 和 `awayBench`。快照新增 `ultId`、`ultName`、`ultEn`、`ultTrigger`、`ultKind`、`ultTheme`、`ultArt`、`ultReady`（场上、未罚离且能量够用）、`awakened`（`hot > 0`）、`hot`（剩余强化出手次数）、`visualProfileId`、`heightCm`、`weightKg`。完整发型和配件只需按 ID 从共享表读取。
+
+1. `MatchEngine.release()` 完成出手测量和球轨迹更新后，调用 `server/src/engine/ultimates.js` 的 `evaluateAutoUltimate()`。独立随机流决定是否触发和成败。`resolveUltimate()` 发布事件，将自动结果暂存在当前回合的 `pendingUltimate`。
+2. 1× 或 2× 下，`snapshot().activeUltimate` 是当前事件的浅拷贝，重连可按 `ultEventId` 去重。演出期间仍发布快照，比赛状态保持 `live`。客户端完成或跳过时发送 `WS_CLIENT_COMMANDS.ULTIMATE_DONE`（`coach:ult_done`），载荷为 `{ ultEventId? }`。匹配或省略 ID 都会立即解除等待并推送快照，过期 ID 无效。
+3. 等待最多 48 个 15 Hz 定时帧，0× 冻结倒计时。叫暂停、切换 4×、直接推进、快进或终场都会清除等待，快照中的 `activeUltimate` 恢复为 `null`。4× 和 `simToEnd()` 仍产生相同的事件与比赛结果。
+4. 球抵筐时，`resolveShot()` 调用 `applyUltimateShotOutcome()`，按预告结果走统一的 `settleShot()`。手动 `coach:skill` 由 `triggerCoachAwaken()` 即时处理。详见[大招与王牌觉醒](basketball-mechanics.md#v3-ultimates)。
 
 ### 2.3 Frontend ↔ Scene3D 冻结类接口 (`client/src/campus/matchRenderer3D.js`)
 ```js

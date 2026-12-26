@@ -3,6 +3,15 @@ import { OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, POSITIONS, LNSY_V
 import { fail } from '../db/store.js';
 
 export const clamp = (n,low,high) => Math.min(high,Math.max(low,n));
+
+export function seededRandom(seed) {
+  let n = seed >>> 0;
+  return () => {
+    n = (Math.imul(1664525, n) + 1013904223) >>> 0;
+    return n / 4294967296;
+  };
+}
+
 const round = n => Math.round(n*10)/10;
 const mean = (xs,fn) => xs.reduce((n,x,i)=>n+fn(x,i),0)/xs.length;
 const rate = (p,key) => (p.ratings?.[key] ?? p[key] ?? p.ovr ?? 80)*getFatigueMultiplier(p.stamina ?? 100);

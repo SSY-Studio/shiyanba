@@ -97,6 +97,16 @@ function bump(p, dx, dz, kind, intensity) {
   limitSpeed(p);
 }
 
+export function recoil(g, actor, target, kind) {
+  const dx = target.x - actor.x, dz = target.z - actor.z;
+  const scale = 2.4 / Math.max(0.01, Math.hypot(dx, dz));
+  target.staggerTicks = 9;
+  target.action = 'screen_hit_stagger';
+  bump(target, dx * scale, dz * scale, kind, 1);
+  emitContact(g, kind, actor, target, 1);
+  resolveCollisions(g.bodies);
+}
+
 function contact(g, a, d, d2) {
   if (a.bumpCooldown || d.bumpCooldown) return;
   const play = g.play;

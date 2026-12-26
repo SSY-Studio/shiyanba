@@ -1,14 +1,18 @@
 import { randomUUID, randomInt } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, MATCH_RULES as rules }
+import { COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, MATCH_RULES as rules, ULTIMATE_RULES }
   from '../../../shared/basketball-constants.js';
 import { WS_SERVER_EVENTS as events, WS_CLIENT_COMMANDS as commands } from '../../../shared/protocol.js';
 import { team, roster, teamInfo, tactics, meta, fail, decode } from '../db/store.js';
-import { getFatigueMultiplier, getFoulTroubleMultiplier, analyze, clamp, validateTactics } from './tacticsMath.js';
+import { getFatigueMultiplier, getFoulTroubleMultiplier, analyze, clamp, validateTactics, seededRandom } from './tacticsMath.js';
 import { blankStats, teamStats, buildReport, saveResult, sides, other, computePlayerRating, ratingTier } from './report.js';
 import { shotLocation, planMovement, animateCourt, updateBall, playContext, releaseSpot, nearestDefender } from './court.js';
 import { TICK_HZ, TICK_INTERVAL_MS, initPlayerBody, emitContact } from './physics.js';
 import { initAnalytics, laneFor, shotQuality, trackShot, trackLead, samplePressure, liveAnalytics } from './analytics.js';
+import { initUltimates, evaluateAutoUltimate, applyUltimateShotOutcome, triggerCoachAwaken, clearUltimatePause }
+  from './ultimates.js';
+
+export { seededRandom };
 
 const pair = fn => ({home:fn('home'),away:fn('away')});
 const sign = side => side==='home'?1:-1;
@@ -18,14 +22,6 @@ const coord = n => Math.round(n*1000)/1000;
 const hundredths = n => Math.round(n*100)/100;
 const boost = (p,n) => { p.energy=Math.min(100,p.energy+n); };
 const recover = (p,n) => { p.stamina=Math.min(100,p.stamina+n); };
-
-export function seededRandom(seed) {
-  let n=seed>>>0;
-  return () => {
-    n=(Math.imul(1664525,n)+1013904223)>>>0;
-    return n/4294967296;
-  };
-}
 
 function choose(players,weight,rand) {
   const weights = players.map(weight);
@@ -47,7 +43,10 @@ function publicPlayer(p) {
     x:coord(x),y:coord(y),z:coord(z),vx:hundredths(vx),vz:hundredths(vz),facing:coord(facing),action,hasBall,
     ballHand:p.ballHand,contactBump:p.contactBump,rating,rtg:rating,ratingTier:ratingTier(rating),
     stamina:round(p.stamina),fouls:pf,fouledOut,mood,energy,skillEnergy:energy,pts,reb,oreb,dreb,ast,stl,blk,tov,pf,
-    fgm,fga,tpm,tpa,ftm,fta,art,trait,min:round(p.min) };
+    fgm,fga,tpm,tpa,ftm,fta,art,trait,min:round(p.min),
+    ultId:p.ultId,ultName:p.ultName,ultEn:p.ultEn,ultTrigger:p.ultTrigger,ultKind:p.ultKind,
+    ultTheme:p.ultTheme,ultArt:p.ultArt,ultReady:slot<5 && !fouledOut && energy>=ULTIMATE_RULES.awakenCost,
+    awakened:p.hot>0,hot:p.hot,visualProfileId:p.visualProfileId,heightCm:p.heightCm,weightKg:p.weightKg };
 }
 
 function publicBall(b) {
@@ -92,6 +91,7 @@ export class MatchEngine extends EventEmitter {
     this.contactExpiry=[];
     this.contactId=0;
     initAnalytics(this);
+    initUltimates(this, seed);
     this.activeTactics=pair(side=>{
       const {offensePlay,defenseScheme,intensity}=tactics(this.teams[side]);
       return {offensePlay,defenseScheme,intensity};
@@ -173,6 +173,7 @@ export class MatchEngine extends EventEmitter {
       teamFouls:{...this.teamFouls},timeouts:{...this.timeouts},momentum:round(this.momentum),
       activeTactics:pair(s=>({...this.activeTactics[s]})),tacticalMatchup,
       activeDare:this.activeDare?{...this.activeDare}:null,recentLogs:[...this.recentLogs],
+      activeUltimate:this.activeUltimate ? { ...this.activeUltimate } : null,
       venueId:this.venueId,plateMode:this.plateMode,
     };
   }
@@ -232,7 +233,8 @@ export class MatchEngine extends EventEmitter {
       phase:'transition',phaseIndex:0,passes:[],passCount:0,pass:null,lastCatch:-100,passIndex:0,
       screenHit:false,driveContact:null,kickout:false,switched:false,screenActive:false,read:false,
       handler:0,screenSlot:0,cutSlot:0,screenTarget:null,carrier:0,passer:null,setupAt:0,screenAt:0,readAt:0,
-      releaseClock:0,contestDist:0,openCatch:false,lane:null,xMakeProb:0,xPts:0,caromAt:0,reboundRoll:0};
+      releaseClock:0,contestDist:0,openCatch:false,lane:null,xMakeProb:0,xPts:0,caromAt:0,reboundRoll:0,
+      pendingUltimate:null,hotShot:false};
     planMovement(this);
   }
 
@@ -254,7 +256,7 @@ export class MatchEngine extends EventEmitter {
     }
   }
 
-  points(player,n) {
+  points(player,n,awardEnergy=true) {
     const side=player.side;
     this.score[side]+=n;
     this.quarterScores[side][this.quarter-1]+=n;
@@ -267,7 +269,7 @@ export class MatchEngine extends EventEmitter {
     this.run=side==='home'?Math.max(0,this.run)+n:Math.min(0,this.run)-n;
     this.momentum=clamp(this.momentum*0.89+sign(side)*n*4,-100,100);
     if (Math.abs(this.run)>=8 && Math.abs(this.run)-n<8) samplePressure(this,'run',side);
-    boost(player,12);
+    if (awardEnergy) boost(player,12);
   }
 
   foul(defender) {
@@ -328,7 +330,12 @@ export class MatchEngine extends EventEmitter {
       }
       return;
     }
-    const a=p.shooter;
+    this.measureRelease();
+    evaluateAutoUltimate(this);
+  }
+
+  measureRelease(awakening=false) {
+    const p=this.play, a=p.shooter;
     p.spot=releaseSpot(a,p.dir);
     const zone=p.spot.zone;
     p.three=zone==='corner' || zone==='three';
@@ -336,8 +343,10 @@ export class MatchEngine extends EventEmitter {
     p.flightTime=p.dunk?6:p.three?13:10;
     const nearest=nearestDefender(a,p.defense);
     p.defender=nearest;
-    p.contestDist=hundredths(Math.hypot(a.x-nearest.x,a.z-nearest.z));
-    p.openCatch=p.lastCatch>=p.age-8 && p.contestDist>=1.7 && p.passer!==a;
+    const distance=hundredths(Math.hypot(a.x-nearest.x,a.z-nearest.z));
+    p.contestDist=awakening?Math.max(0.84,distance):distance;
+    p.openCatch=p.contestDist>=1.7 && (awakening ? p.passCount>0 : p.lastCatch>=p.age-8 && p.passer!==a);
+    p.hotShot=!awakening && a.hot>0;
     p.lane=laneFor(p.spot.z,p.dir);
     const skill=(zone==='rim' || zone==='paint'?a.ratings.fin:a.ratings.sht)*getFatigueMultiplier(a.stamina);
     p.xMakeProb=shotQuality(zone,p.contestDist,skill,p.openCatch,p.screenHit,p.fast,p.dunk);
@@ -354,8 +363,9 @@ export class MatchEngine extends EventEmitter {
   }
 
   resolveShot() {
-    const p=this.play, side=this.possession, opp=other(side), a=p.shooter, d=p.defender;
-    const {x,z,zone}=p.spot, {analysis:m,three}=p;
+    if (this.play.pendingUltimate) return applyUltimateShotOutcome(this);
+    const p=this.play, opp=other(this.possession), a=p.shooter, d=p.defender;
+    const {zone}=p.spot, {analysis:m,three}=p;
     const scheme=DEFENSIVE_SCHEMES[this.activeTactics[opp].defenseScheme];
     const trouble=getFoulTroubleMultiplier(d.pf,this.quarter,this.activeTactics[opp].intensity);
     const close=zone==='rim' || zone==='paint';
@@ -364,17 +374,25 @@ export class MatchEngine extends EventEmitter {
     const blocking=drive && close ? (drive.planted?0.04:0.12) : 0;
     const foul=this.rand()<m.foulRate*(three?0.32:close?1.04:0.6)*trouble.foulMod*(d.mood==='angry'?1.05:1)+blocking;
     const blocked=!foul && p.contestDist<=1.8 && this.rand()<(close?0.105:0.033)*(defense/85)*(1-m.spacingScore*0.0022);
-    if (p.contestDist<=1.8 || blocked) this.advanced[opp].contests++;
     const mismatch=scheme.id==='switch_all' && m.mismatchTargetId===a.id && m.mismatchEdge>12 && close;
     const probability=p.xMakeProb+(82-defense)*0.0031 + m.efgDelta/(three?1.5:1)
       + (m.expectedORtg/(1+m.matchupDelta)-111)*0.0024
       + (three?1-scheme.threeDefMod:1-scheme.rimDefMod)*0.115
       + (a.mood==='happy'?0.03:a.mood==='gloomy'?-0.04:0)
-      + (a.hot?0.14:0)+(mismatch?0.04:0)+(drive && close?clamp(drive.edge*0.002,-0.06,0.08):0)
+      + (p.hotShot?0.14:0)+(mismatch?0.04:0)+(drive && close?clamp(drive.edge*0.002,-0.06,0.08):0)
       - (a.id===m.lockedId?0.09:0)-(foul?0.18:0);
     const made=!blocked && this.rand()<clamp(probability,0.13,0.94);
+    this.settleShot({ made, blocked, foul });
+  }
+
+  // Every release uses the same attempt, assist, shot chart and possession bookkeeping.
+  settleShot({ made, blocked, foul }, ultimate=null) {
+    const p=this.play, side=this.possession, opp=other(side), a=p.shooter, d=p.defender;
+    const {x,z,zone}=p.spot, {three}=p;
+    const awakening=ultimate?.source==='coach_awaken';
+    if (p.contestDist<=1.8 || blocked) this.advanced[opp].contests++;
     const points=made?(three?3:2):0;
-    if (a.hot) a.hot--;
+    if (p.hotShot && a.hot) a.hot--;
     if (!foul || made) {
       a.fga++; if (three) a.tpa++;
       a.xPts+=p.xPts;
@@ -382,28 +400,36 @@ export class MatchEngine extends EventEmitter {
     }
     if (made) {
       a.fgm++; if (three) a.tpm++;
-      this.points(a,points);
-      if (close) a.paintPts+=points;
+      this.points(a,points,!awakening);
+      if (zone==='rim' || zone==='paint') a.paintPts+=points;
       if (p.fast) a.fastbreakPts+=points;
-      if (p.dunk || three) {
-        samplePressure(this,p.dunk?'dunk':'3pt',side);
-        a.celebrateTicks=6;
+      if (p.dunk || three) samplePressure(this,p.dunk?'dunk':'3pt',side);
+      if (p.dunk || three || ultimate) {
+        a.celebrateTicks=ultimate?8:6;
         a.action='celebrate';
       }
-      if (p.passCount && p.passer!==a && this.rand()<OFFENSIVE_PLAYS[p.offense].assistMod*0.74) {
+      if (p.passCount && p.passer!==a && (ultimate || this.rand()<OFFENSIVE_PLAYS[p.offense].assistMod*0.74)) {
         p.passer.ast++; boost(p.passer,10);
       }
       a.misses=0; a.mood='happy';
-      this.log('score',side,`${a.nameCn}${p.dunk?'暴扣得手':three?'三分命中':'两分打进'}`,
+      if (!ultimate) this.log('score',side,`${a.nameCn}${p.dunk?'暴扣得手':three?'三分命中':'两分打进'}`,
         `${this.teams[side].shortCn}再添 ${points} 分`,a,`+${points}`);
     } else {
       a.misses++;
-      a.mood=blocked?'angry':a.misses>=3?'gloomy':'normal';
+      a.mood=awakening && !blocked?'happy':blocked?'angry':a.misses>=3?'gloomy':'normal';
       if (blocked) {
-        d.blk++; boost(d,10);
-        emitContact(this,'block',d,a,1);
-        this.log('block',opp,`${d.nameCn}封盖！`,`挡下${a.nameCn}的出手。`,d,'大帽!!');
+        const blocker=ultimate?.player ?? d;
+        blocker.blk++;
+        if (!awakening) boost(blocker,10);
+        if (!ultimate) {
+          emitContact(this,'block',d,a,1);
+          this.log('block',opp,`${d.nameCn}封盖！`,`挡下${a.nameCn}的出手。`,d,'大帽!!');
+        }
       }
+    }
+    if (ultimate) {
+      const { player, skillName, outcomeHeadline, outcomeDetail, statTag }=ultimate;
+      this.log('skill',player.side,`${player.nameCn} · ${skillName} · ${outcomeHeadline}`,outcomeDetail,player,statTag);
     }
     const event={id:`s${this.shots.length+1}`,playerId:a.id,playerName:a.nameCn,jersey:a.jersey,side,made,
       points,zone,x,z,courtX:x,courtZ:z,quarter:this.quarter,clock:p.releaseClock,swish:made && !p.dunk && this.rand()<0.58,
@@ -416,8 +442,12 @@ export class MatchEngine extends EventEmitter {
       this.foul(d);
       this.freeThrows(a,made?1:three?3:2,made);
     }
+    if (blocked && awakening) {
+      this.nextPossession(opp,{fast:true,outlet:ultimate.player,awakening});
+      return;
+    }
     if (made || foul || this.remaining<=0) {
-      this.nextPossession(opp,{inbound:true});
+      this.nextPossession(opp,{inbound:true,awakening});
       return;
     }
     p.carom={x:p.dir*(COURT_SIM.hoopOffsetFromCenter-0.5-this.rand()*2.8),z:this.rand()*5-2.5,y:1.65};
@@ -499,6 +529,8 @@ export class MatchEngine extends EventEmitter {
       }
     }
     this.begin(side,options);
+    // Leave the coach in control immediately after an awakening, at every speed.
+    if (options?.awakening) return;
     if (this.run>=8 && this.timeouts.away>0) this.timeout('away');
     else if (this.autoCoach && this.run<=-8 && this.timeouts.home>0) this.timeout('home');
   }
@@ -574,6 +606,7 @@ export class MatchEngine extends EventEmitter {
   // A ball released before the horn stays live until it reaches the rim.
   // Live playback and fast-forward always integrate one identical physics tick.
   advance() {
+    clearUltimatePause(this);
     if (this.completed || this.disposed) return;
     if (this.pauseTicks) {
       this.pauseTicks=0;
@@ -602,8 +635,19 @@ export class MatchEngine extends EventEmitter {
 
   tick() {
     if (this.disposed || this.completed) return;
+    if (this.ultPauseTicks) {
+      if (this.speed===4) clearUltimatePause(this);
+      else {
+        if (this.speed && --this.ultPauseTicks===0) clearUltimatePause(this);
+        this.emit(events.SNAPSHOT,this.snapshot());
+        return;
+      }
+    }
     if (this.pauseTicks && this.speed && --this.pauseTicks===0) this.status='live';
-    for (let n=0;n<this.speed && this.status==='live';n++) this.advance();
+    for (let n=0;n<this.speed && this.status==='live';n++) {
+      this.advance();
+      if (this.ultPauseTicks && (this.speed===1 || this.speed===2)) break;
+    }
     if (!this.completed) this.emit(events.SNAPSHOT,this.snapshot());
   }
 
@@ -630,6 +674,7 @@ export class MatchEngine extends EventEmitter {
       case commands.SET_SPEED:
         if (!speeds.includes(data.speed)) fail('比赛速度无效');
         this.speed=data.speed;
+        if (this.speed===4) clearUltimatePause(this);
         if (this.speed>0) { this.status='live'; this.pauseTicks=0; }
         break;
       case commands.SET_TACTICS: {
@@ -652,17 +697,17 @@ export class MatchEngine extends EventEmitter {
         this.refreshMatchup();
         break;
       }
-      case commands.TRIGGER_SKILL: {
-        const player=data.playerId==null?this.lineups.home.reduce((a,b)=>a.energy>=b.energy?a:b)
-          :this.lineups.home.find(a=>a.id===data.playerId);
-        if (!player || player.energy<75) fail('技能需要场上球员积累至少 75 点能量');
-        player.energy-=75; player.hot=2; player.mood='happy';
-        this.emit(events.CUTIN,{playerId:player.id,playerName:player.nameCn,jerseyNum:player.jersey,side:'home',
-          skillName:player.trait,skillEn:player.traitEn,desc:player.traitDesc,art:player.art});
-        this.log('skill','home',`${player.nameCn}发动${player.trait}`,'接下来两次出手获得加成。',player);
+      case commands.TRIGGER_SKILL:
+        triggerCoachAwaken(this,data.playerId);
         break;
-      }
-      case commands.CALL_TIMEOUT: this.timeout('home',true); break;
+      case commands.ULTIMATE_DONE:
+        if (data.ultEventId && this.activeUltimate?.ultEventId!==data.ultEventId) return;
+        clearUltimatePause(this);
+        break;
+      case commands.CALL_TIMEOUT:
+        this.timeout('home',true);
+        clearUltimatePause(this);
+        break;
       case commands.RESOLVE_DARE:
         if (!this.activeDare || this.activeDare.accepted || this.activeDare.dareId!==data.dareId ||
           typeof data.accept!=='boolean') fail('挑战指令无效');
@@ -676,7 +721,9 @@ export class MatchEngine extends EventEmitter {
   }
 
   simToEnd() {
+    clearUltimatePause(this);
     if (this.disposed) return this.final;
+    if (!this.completed) this.speed=4;
     while (!this.completed) {
       this.status='live';
       this.pauseTicks=0;
@@ -686,6 +733,7 @@ export class MatchEngine extends EventEmitter {
   }
 
   finish() {
+    clearUltimatePause(this);
     if (this.completed) return this.final;
     this.checkDare(true);
     const report=buildReport(this);

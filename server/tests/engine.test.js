@@ -6,7 +6,9 @@ import path from 'node:path';
 import os from 'node:os';
 import WebSocket from 'ws';
 import { COURT_SIM, CBA_RULES, MATCH_RULES, PHYSICS_SIM, PLAYER_ACTIONS, PLAY_PHASES,
-  CONTACT_KINDS } from '../../shared/basketball-constants.js';
+  CONTACT_KINDS, ULTIMATE_RULES, ULTIMATE_SKILLS, PLAYER_VISUAL_PROFILES,
+  getUltimateForPlayer, getVisualProfileForPlayer } from '../../shared/basketball-constants.js';
+import { computeUltimateOkRate, evaluateAutoUltimate } from '../src/engine/ultimates.js';
 import { initPlayerBody, resolveCollisions, steerPlayer } from '../src/engine/physics.js';
 import { computePlayerRating } from '../src/engine/report.js';
 import { deflateRawSync } from 'node:zlib';
@@ -21,13 +23,13 @@ import { computeSpacingGravity,evaluateTacticalMatchup,getFatigueMultiplier,getF
 import { getTradeMarket,evaluateTrade } from '../src/engine/tradeEngine.js';
 import { MatchEngine } from '../src/engine/matchEngine.js';
 
-// Scope the process temp directory to server/ even on Windows. Restore the
+// Scope the process temp directory to server/tests/ even on Windows. Restore the
 // environment as soon as the per-run temporary directory has been allocated.
 function isolatedDir() {
   const vars=['TMPDIR','TMP','TEMP'];
   const old=vars.map(k=>process.env[k]);
   try {
-    for (const k of vars) process.env[k]=path.resolve(import.meta.dirname,'..');
+    for (const k of vars) process.env[k]=import.meta.dirname;
     return mkdtempSync(path.join(os.tmpdir(),'court-boss-test-'));
   } finally {
     vars.forEach((k,i)=>{ if (old[i]===undefined) delete process.env[k]; else process.env[k]=old[i]; });
@@ -377,9 +379,15 @@ test('live REST + 15 Hz WebSocket, coach commands, reconnection, final event and
   const cutin=await skill(evt.CUTIN);
   assert.equal(cutin.skillName,'电光第一步');
   assert.equal(cutin.jerseyNum,7);
+  const ultimate=await skill(evt.ULTIMATE);
+  assert.equal(ultimate.source,'coach_awaken');
+  assert.equal(ultimate.playerId,cutin.playerId);
+  const cinema=await skill(evt.SNAPSHOT,s=>s.activeUltimate?.ultEventId===ultimate.ultEventId);
+  assert.deepEqual(cinema.activeUltimate,ultimate);
   const paused=live.send({type:cmd.CALL_TIMEOUT});
   const dare=await paused(evt.DARE_OFFER);
   const huddle=await paused(evt.SNAPSHOT,s=>s.status==='timeout');
+  assert.equal(huddle.activeUltimate,null);
   assert.equal(huddle.timeouts.home,first.timeouts.home-1);
   assert.ok(huddle.players[0].stamina>next.players[0].stamina);
   assert.equal(huddle.speed,0);
@@ -462,6 +470,7 @@ test('fast-forward completes under 100 ms with the same game as 1x and 4x, inclu
     assert.equal(live.status,'final');
     assert.deepEqual(live.score,fast.score);
     assert.deepEqual(live.shots,fast.shots);
+    assert.deepEqual(live.ultHistory,fast.ultHistory);
     assert.deepEqual(live.quarterScores,fast.quarterScores);
     assert.deepEqual(live.final.report.liveAnalytics,final.report.liveAnalytics);
     live.dispose();
@@ -1036,7 +1045,7 @@ test('late regulation and OT snapshots stay compact in JSON and compressed WebSo
     if (g.quarter<4 || g.clock>40 || g.physicsTick%13) continue;
     periods.add(g.quarter);
     const s=g.snapshot(), json=JSON.stringify(s);
-    assert.ok(json.length<28000 && Buffer.byteLength(json)<28000);
+    assert.ok(json.length<36000 && Buffer.byteLength(json)<36000);
     assert.ok(deflateRawSync(JSON.stringify({type:evt.SNAPSHOT,payload:s}),{level:1}).length<24*1024);
     for (const a of s.players) for (const key of ['x','y','z','vx','vz','facing']) {
       assert.equal(Math.round(a[key]*1000)/1000,a[key]);
@@ -1051,6 +1060,585 @@ test('late regulation and OT snapshots stay compact in JSON and compressed WebSo
   assert.deepEqual(g.quarterScores,fast.quarterScores);
   fast.dispose();
   g.dispose();
+});
+
+const signatures = [
+  ['crimson_flame_1', 'ult_lightning_step', '电光第一步', 'ankle_break_drive', 'lightning'],
+  ['crimson_flame_2', 'ult_ice_arrow', '冰血三分箭', 'deep_three_arrow', 'frost'],
+  ['crimson_flame_3', 'ult_tomahawk', '战斧滑翔机', 'tomahawk_slam', 'flame'],
+  ['crimson_flame_4', 'ult_iron_glass', '铁血篮板王', 'putback_quake', 'quake'],
+  ['crimson_flame_5', 'ult_no_fly_zone', '禁区禁飞区', 'chasedown_fortress', 'fortress'],
+  ['lingnan_knights_1', 'ult_imperial_symphony', '铁骑交响曲', 'symphony_dime', 'symphony'],
+  ['bay_thunder_1', 'ult_thunder_stepback', '雷霆后撤步', 'stepback_dagger', 'lightning'],
+  ['iron_dukes_1', 'ult_iron_iso', '铁城孤胆破', 'iso_bulldoze', 'quake'],
+];
+
+test('v3 frozen rules, signature and role artwork, themes and lookup precedence', () => {
+  assert.deepEqual(ULTIMATE_RULES, {
+    maxPerMatch: 6, cooldownTicks: 150, awakenCost: 75, awakenOverdriveShots: 3, cinemaPauseTicks: 48,
+  });
+  assert.equal(evt.ULTIMATE, 'match:ultimate');
+  assert.equal(evt.CUTIN, 'match:cutin');
+  assert.equal(cmd.ULTIMATE_DONE, 'coach:ult_done');
+  assert.equal(Object.keys(ULTIMATE_SKILLS).length, 13);
+  for (const [playerId, id, name, archetype, theme] of signatures) {
+    const u = getUltimateForPlayer(playerId);
+    assert.equal(u, ULTIMATE_SKILLS[id]);
+    assert.deepEqual([u.playerId, u.nameCn, u.archetype, u.theme], [playerId, name, archetype, theme]);
+  }
+  for (const [i, pos] of ['PG', 'SG', 'SF', 'PF', 'C'].entries()) {
+    const u = getUltimateForPlayer({ id: 'fa', pos });
+    assert.equal(u, ULTIMATE_SKILLS['ult_role_' + pos.toLowerCase()]);
+    assert.equal(u.playerId, undefined);
+    assert.deepEqual([u.pos, u.archetype, u.theme], [pos, signatures[i][3], signatures[i][4]]);
+  }
+  assert.equal(getUltimateForPlayer('unknown'), ULTIMATE_SKILLS.ult_role_pg);
+  assert.equal(getUltimateForPlayer({ id: user + '_1', ultId: 'ult_ice_arrow' }), ULTIMATE_SKILLS.ult_ice_arrow);
+  for (const [id, u] of Object.entries(ULTIMATE_SKILLS)) {
+    assert.equal(u.id, id);
+    assert.equal(u.kind, u.pos === 'C' ? 'guard' : 'attack');
+    assert.equal(u.theme, u.soundId);
+    for (const key of ['nameCn', 'nameEn', 'triggerSummary', 'omenLine', 'okHeadline', 'missHeadline', 'desc']) {
+      assert.ok(u[key]?.trim(), id + ' ' + key);
+    }
+    assert.ok(u.triggerSummary.length <= 20);
+    assert.equal(u.palette.length, 4);
+    for (const c of u.palette) assert.match(c, /^#[a-f0-9]{6}$/i);
+    assert.ok(u.eyeAnchor.length === 2 && u.eyeAnchor.every(v => v > 0 && v < 1));
+    const art = u.playerId && !u.playerId.startsWith(user) ? 'rival' : u.pos.toLowerCase();
+    assert.equal(u.art, `/assets/ult/ult-${art}.webp`);
+  }
+});
+
+test('24 bespoke face profiles resolve by player, visual ID and stable free-agent hash', () => {
+  const profiles = Object.values(PLAYER_VISUAL_PROFILES);
+  assert.equal(profiles.length, 24);
+  assert.equal(new Set(profiles.map(p => p.seed)).size, 24);
+  assert.equal(new Set(profiles.map(p => p.hair.style)).size, 24);
+  assert.equal(profiles.filter(p => p.glasses).length, 6);
+  let n = 0;
+  for (const [teamId, count] of [[user, 10], [rival, 5], ['bay_thunder', 5], ['iron_dukes', 4]]) {
+    for (let i = 1; i <= count; i++) {
+      const playerId = teamId + '_' + i;
+      const visualProfileId = 'v' + String(++n).padStart(2, '0');
+      const p = PLAYER_VISUAL_PROFILES[playerId];
+      assert.deepEqual([p.id, p.playerId], [visualProfileId, playerId]);
+      assert.equal(getVisualProfileForPlayer(playerId), p);
+      assert.equal(getVisualProfileForPlayer(visualProfileId), p);
+      assert.equal(getVisualProfileForPlayer({ id: 'unknown', visualProfileId }), p);
+      for (const key of ['seed', 'w', 'j', 'l', 'ear', 'bodyW']) assert.ok(Number.isFinite(p[key]));
+      for (const c of [p.skin, p.skinShadow, p.accessories.sneakerAccent]) assert.match(c, /^#[a-f0-9]{6}$/i);
+      if (p.glasses) assert.ok(['rect', 'half', 'round'].includes(p.glasses[0]));
+      for (const key of ['style', 'c', 'sp', 'n', 'cu', 'part', 'F', 'T', 'S', 'pk']) assert.ok(key in p.hair);
+      assert.equal(p.hair.F.length, 9);
+      assert.equal(p.hair.T.length, 9);
+      assert.ok(p.hair.pk.every(tuft => tuft.length === 5));
+      for (const key of ['headband', 'sleeve', 'wristband']) assert.ok(key in p.accessories);
+    }
+  }
+  for (const id of ['north_mammoths_1', 'free_agent_33', 'solar_storm_9']) {
+    const p = getVisualProfileForPlayer(id);
+    assert.ok(profiles.includes(p));
+    assert.equal(getVisualProfileForPlayer({ id, pos: 'SF' }), p);
+  }
+});
+
+test('REST roster, scouting and trade market enrich players without replacing portraits', async () => {
+  const { starters, bench } = await request('/roster');
+  const scout = await request('/scout/' + rival);
+  const market = await request('/trade/market');
+  const all = [...starters, ...bench, ...scout.roster, ...market.freeAgents, ...market.userTeam.roster,
+    ...market.otherTeams.flatMap(t => t.roster)];
+  for (const p of all) {
+    const u = getUltimateForPlayer({ id: p.id, pos: p.pos });
+    assert.deepEqual([p.ultId, p.ultName, p.ultEn, p.ultTrigger, p.ultKind, p.ultTheme, p.ultArt, p.ultDesc,
+      p.visualProfileId], [u.id, u.nameCn, u.nameEn, u.triggerSummary, u.kind, u.theme, u.art, u.desc,
+      getVisualProfileForPlayer(p.id).id]);
+    assert.equal(p.art, p.teamId === user && p.isStarter ? `/assets/player-${p.pos.toLowerCase()}.webp` : null);
+  }
+  const s = game(1).snapshot();
+  assert.equal(s.activeUltimate, null);
+  for (const p of [...s.players, ...s.homeBench, ...s.awayBench]) {
+    const row = all.find(a => a.id === p.id);
+    for (const key of ['ultId', 'ultName', 'ultEn', 'ultTrigger', 'ultKind', 'ultTheme', 'ultArt',
+      'visualProfileId', 'heightCm', 'weightKg']) assert.equal(p[key], row[key]);
+    assert.deepEqual([p.ultReady, p.hot, p.awakened], [p.slot < 5 && p.energy >= 75, 0, false]);
+  }
+});
+
+function checkUltimate(e, cutin, source) {
+  const keys = `ultEventId ultId kind archetype theme soundId playerId playerName playerNameEn jerseyNum pos side
+    targetId targetName skillName skillEn triggerReason omenLine art eyeAnchor palette source success outcomeTag
+    outcomeHeadline outcomeDetail pointsAwarded statTag worldOrigin targetPos contextNote durations awakenedShots`;
+  assert.deepEqual(Object.keys(e).sort(), keys.split(/\s+/).sort());
+  assert.ok(Object.values(e).every(value => value !== null && value !== undefined && value !== ''));
+  assert.equal(e.source, source);
+  assert.equal(typeof e.success, 'boolean');
+  assert.notEqual(e.playerId, e.targetId);
+  assert.deepEqual(e.durations, { omenSec: 1.15, cutinSec: 1.45, climaxSec: 2.25, landSec: 0.95, totalSec: 5.8 });
+  for (const xyz of [e.worldOrigin, e.targetPos]) assert.ok(xyz.length === 3 && xyz.every(Number.isFinite));
+  const u = ULTIMATE_SKILLS[e.ultId];
+  for (const k of ['kind', 'archetype', 'theme', 'soundId', 'art', 'eyeAnchor', 'palette', 'omenLine']) {
+    assert.deepEqual(e[k], u[k]);
+  }
+  assert.deepEqual(cutin, {
+    playerId: e.playerId, playerName: e.playerName, jerseyNum: e.jerseyNum, side: e.side,
+    skillName: u.nameCn, skillEn: u.nameEn, desc: u.desc, art: u.art,
+  });
+}
+
+function checkImpact(g, e, kind) {
+  const impact = g.contacts.at(-1);
+  assert.deepEqual([impact.kind, impact.actorId, impact.targetId], [kind, e.playerId, e.targetId]);
+  const target = g.bodies.find(p => p.id === e.targetId);
+  assert.equal(target.staggerTicks, 9);
+  assert.equal(target.contactBump.kind, kind);
+  verifySeparation(g.bodies);
+  for (const a of g.bodies) assert.ok(Math.hypot(a.vx, a.vz) <= a.maxSpeed + 1e-9);
+}
+
+function checkUltimateReport(g) {
+  const report = g.simToEnd().report;
+  checkReport(report);
+  const skills = report.timeline.filter(e => e.category === 'skill');
+  assert.equal(skills.length, g.ultHistory.length);
+  assert.ok(skills.every(e => e.type === 'skill' && e.tag === '技'));
+  for (const side of ['home', 'away']) {
+    const stats = report.advanced[side];
+    const xPts = g.players[side].reduce((sum, a) => sum + a.xPts, 0);
+    assert.equal(stats.xPts, Math.round(xPts * 100) / 100);
+    assert.equal(stats.contests, report.shots.filter(s => s.side !== side && (s.blocked || s.contestDist <= 1.8)).length);
+    assert.equal(report[side + 'Stats'].blk, report.shots.filter(s => s.side !== side && s.blocked).length);
+  }
+  return report;
+}
+
+test('20 seeds lock automatic results at release and book shots, assists, blocks and contact once', () => {
+  let total = 0;
+  const results = new Set();
+  for (let seed = 1; seed <= 20; seed++) {
+    const g = game(seed);
+    let pending, last = -150, count = 0, cutins = 0;
+    g.on(evt.ULTIMATE, e => {
+      const p = g.play;
+      assert.equal(g.activeUltimate, null);
+      assert.equal(g.ultPauseTicks, 0);
+      assert.ok(!pending && g.physicsTick - last >= 150);
+      last = g.physicsTick;
+      assert.equal(e.ultEventId, 'ult_' + ++count);
+      assert.equal(p.pendingUltimate.success, e.success);
+      assert.equal(p.pendingUltimate.ultEventId, e.ultEventId);
+      assert.ok(p.released && g.ball.state === 'shot' && g.ball.progress === 0);
+      assert.equal(g.ball.fromX, Math.round(p.shooter.x * 1000) / 1000);
+      assert.equal(p.contestDist, Math.round(Math.min(...p.defense.map(d =>
+        Math.hypot(d.x - p.shooter.x, d.z - p.shooter.z))) * 100) / 100);
+      assert.ok(p.xPts > 0 && p.xPts <= 2.82);
+      const player = p.pendingUltimate.player;
+      assert.ok(player.stamina >= 25);
+      pending = { e, p, player, fga: p.shooter.fga, xPts: p.shooter.xPts, ast: p.passer.ast, blk: player.blk };
+      results.add(e.kind + e.success);
+    });
+    g.on(evt.CUTIN, c => {
+      checkUltimate(pending.e, c, 'auto');
+      cutins++;
+    });
+    g.on(evt.SHOT_EVENT, s => {
+      if (!pending) return;
+      const { e, p, player, fga, xPts, ast, blk } = pending;
+      const guard = e.kind === 'guard';
+      assert.equal(g.physicsTick, last + p.flightTime);
+      assert.equal(p.pendingUltimate, null);
+      assert.equal(s.playerId, p.shooter.id);
+      assert.equal(s.made, guard ? !e.success : e.success);
+      assert.equal(s.blocked, guard && e.success);
+      assert.equal(s.points, s.made ? (p.three ? 3 : 2) : 0);
+      assert.equal(e.pointsAwarded, guard ? 0 : s.points);
+      assert.equal(p.shooter.fga, fga + 1);
+      assert.equal(p.shooter.xPts, xPts + s.xPts);
+      assert.deepEqual([s.xPts, s.contestDist, s.openCatch, s.lane], [p.xPts, p.contestDist, p.openCatch, p.lane]);
+      assert.equal(player.blk, blk + Number(s.blocked));
+      assert.equal(p.passer.ast, ast + Number(s.made && p.passCount > 0 && p.passer !== p.shooter));
+      if (e.success) checkImpact(g, e, guard ? 'block' : 'body_bump');
+      pending = null;
+    });
+    checkUltimateReport(g);
+    assert.equal(pending, null);
+    assert.ok(count <= 6 && count === cutins && count === g.ultCount && count === g.ultHistory.length);
+    assert.ok(g.ultHistory.every(u => u.okRate >= 0.35 && u.okRate <= 0.90));
+    total += count;
+  }
+  assert.ok(total / 20 >= 2 && total / 20 <= 5);
+  assert.deepEqual(results, new Set(['attacktrue', 'attackfalse', 'guardtrue', 'guardfalse']));
+});
+
+test('automatic gates respect the role, live situation, stamina, cooldown boundary and cap', () => {
+  // Give only the named player enough stamina to trigger. The rest of the
+  // possession stays eligible for ordinary basketball, even on a failed gate.
+  const cases = [
+    ['ult_lightning_step', { zone: 'mid', contestDist: 2.5 }, { contestDist: 2.51 }],
+    ['ult_ice_arrow', { zone: 'three', three: true }, { zone: 'mid', three: false }],
+    ['ult_tomahawk', { zone: 'mid', fast: true }, { fast: false }],
+    ['ult_iron_glass', { zone: 'mid', oreb: true }, { oreb: false }],
+    ['ult_no_fly_zone', { zone: 'rim' }, { zone: 'three' }],
+    ['ult_imperial_symphony', { passCount: 2 }, { passCount: 1 }],
+    ['ult_thunder_stepback', { zone: 'mid', contestDist: 2.6 }, { contestDist: 2.61 }],
+    ['ult_iron_iso', { offense: 'iso_clutch' }, { offense: 'horns_pnr' }],
+    ['ult_role_pg', { zone: 'paint', screenHit: true }, { screenHit: false }],
+    ['ult_role_sg', { zone: 'three', three: true, openCatch: true }, { openCatch: false }],
+    ['ult_role_sf', { zone: 'rim' }, { zone: 'mid' }],
+    ['ult_role_pf', { zone: 'rim', oreb: true }, { oreb: false }],
+    ['ult_role_c', { zone: 'paint' }, { zone: 'mid' }],
+  ];
+  for (const [id, allowed, denied] of cases) {
+    const u = ULTIMATE_SKILLS[id];
+    const homeId = u.playerId?.replace(/_\d+$/, '') ?? 'solar_storm';
+    const g = new MatchEngine({ db, homeTeam: team(db, homeId), awayTeam: team(db, 'north_mammoths'), seed: 40 });
+    if (u.kind === 'guard') g.begin('away');
+    const p = g.play;
+    const a = g.lineups.home.find(a => a.ultId === id);
+    for (const b of g.bodies) b.stamina = 24;
+    if (u.kind === 'guard') a.x = p.dir * 12;
+    else if (id === 'ult_imperial_symphony') p.shooter = p.attack[2];
+    else p.shooter = a;
+    p.passer = u.kind === 'guard' ? p.shooter : a;
+    p.shooter.x = p.dir * 11;
+    p.shooter.z = 0;
+    if (u.kind === 'guard') a.z = 2;
+    g.measureRelease();
+    const setup = { offense: 'horns_pnr', fast: false, dunk: false, contestDist: 3, ...allowed };
+    const setPlay = fields => {
+      const { zone = 'rim', ...conditions } = { ...setup, ...fields };
+      Object.assign(p, conditions);
+      p.spot.zone = zone;
+    };
+    g.ultRand = () => 0;
+    setPlay({});
+    assert.equal(evaluateAutoUltimate(g), undefined);
+    a.stamina = 25;
+    setPlay(denied);
+    assert.equal(evaluateAutoUltimate(g), undefined, id);
+    setPlay({});
+    if (u.kind === 'guard') {
+      a.x = 0;
+      assert.equal(evaluateAutoUltimate(g), undefined);
+      a.x = p.dir * 12;
+    }
+    g.lastUltTick = 0;
+    g.physicsTick = 149;
+    assert.equal(evaluateAutoUltimate(g), undefined);
+    g.physicsTick = 150;
+    g.ultCount = 6;
+    assert.equal(evaluateAutoUltimate(g), undefined);
+    g.ultCount = 5;
+    assert.equal(evaluateAutoUltimate(g).ultId, id);
+    assert.equal(g.ultCount, 6);
+    assert.equal(g.ultHistory.length, 1);
+  }
+});
+
+test('ultimate checks have their own PRNG and the dynamic rate responds to pressure and awakening', () => {
+  const g = game(35), control = game(35);
+  const a = g.lineups.home[1], u = getUltimateForPlayer(a);
+  const rate = source => computeUltimateOkRate(g, a, u, { source });
+  g.play.released = true;
+  g.play.contestDist = 1.7;
+  g.play.analysis.matchupDelta = 0;
+  const base = rate('auto');
+  assert.ok(Math.abs(rate('coach_awaken') - base - 0.12) < 1e-9);
+  a.stamina = 25;
+  assert.ok(rate('auto') < base);
+  a.stamina = 100;
+  g.play.contestDist = 0.84;
+  assert.ok(rate('auto') < base);
+  g.play.contestDist = 3;
+  assert.ok(rate('auto') > base);
+  g.momentum = 100;
+  g.play.analysis.matchupDelta = 0.075;
+  assert.equal(rate('coach_awaken'), 0.90);
+  for (let i = 0; i < 100; i++) g.ultRand();
+  assert.equal(g.rand(), control.rand());
+});
+
+function awaken(g, player, success) {
+  const random = g.ultRand;
+  const energy = player.energy, count = g.ultCount;
+  let e, cutin;
+  g.once(evt.ULTIMATE, data => { e = data; });
+  g.once(evt.CUTIN, data => { cutin = data; });
+  g.ultRand = () => success ? 0 : 0.999;
+  g.handleCommand({ type: cmd.TRIGGER_SKILL, payload: { playerId: player.id } });
+  g.ultRand = random;
+  checkUltimate(e, cutin, 'coach_awaken');
+  assert.equal(e.triggerReason, '教练指令 · 王牌觉醒');
+  assert.deepEqual([e.ultId, e.playerId, e.success, e.awakenedShots], [player.ultId, player.id, success, 3]);
+  assert.equal(g.ultCount, count);
+  assert.equal(g.lastUltTick, g.physicsTick);
+  const s = g.snapshot();
+  const hero = s.players.find(a => a.id === player.id);
+  assert.deepEqual([hero.energy, hero.hot, hero.awakened, hero.ultReady, hero.mood], [energy - 75, 3, true, false, 'happy']);
+  verifySeparation(s.players);
+  return e;
+}
+
+test('awakening rejects low energy and bench players without spending energy or an event', () => {
+  const g = game(1);
+  const a = g.lineups.home[0], bench = g.benches.home[0];
+  a.energy = 74;
+  bench.energy = 100;
+  const before = g.snapshot();
+  for (const playerId of [a.id, bench.id, g.lineups.away[0].id, 'unknown']) {
+    assert.throws(() => g.handleCommand({ type: cmd.TRIGGER_SKILL, playerId }),
+      /王牌觉醒需要场上球员积累至少 75 点能量/);
+  }
+  assert.deepEqual(g.snapshot(), before);
+  assert.equal(g.ultEventSeq, 0);
+  a.energy = 75;
+  assert.equal(g.snapshot().players[0].ultReady, true);
+  g.ultCount = 6;
+  awaken(g, a, true);
+  assert.equal(g.ultCount, 6);
+  assert.equal(a.energy, 0);
+});
+
+test('immediate offensive awakening measures real shots, handles misses and retains three overdrive shots', () => {
+  for (const [slot, zone, success] of [[0, 'rim', true], [1, 'three', true], [1, 'three', false],
+    [2, 'rim', true], [3, 'rim', false], [4, 'rim', true], [6, 'three', true]]) {
+    const g = game(8);
+    if (slot > 4) g.swap(g.lineups.home[slot - 5], g.players.home[slot]);
+    const a = g.players.home[slot], p = g.play;
+    a.energy = 100;
+    if (slot === 1) {
+      while (g.play === p && p.passCount === 0) g.advance();
+      assert.equal(g.play, p);
+      assert.notEqual(p.passer, a);
+    }
+    const shots = [];
+    g.on(evt.SHOT_EVENT, s => shots.push(s));
+    const e = awaken(g, a, success);
+    const three = zone === 'three';
+    const points = success ? (three ? 3 : 2) : 0;
+    assert.equal(e.pointsAwarded, points);
+    assert.equal(shots.length, 1);
+    const s = shots[0];
+    assert.deepEqual([s.zone, s.playerId, s.made, s.points, s.foul, s.blocked], [zone, a.id, success, points, false, false]);
+    assert.deepEqual([a.fga, a.fgm, a.tpa, a.tpm, a.pts, a.misses],
+      [1, Number(success), Number(three), Number(success && three), points, Number(!success)]);
+    assert.equal(s.openCatch, s.contestDist >= 1.7 && p.passCount > 0);
+    assert.equal(s.contestDist, Math.round(Math.min(...p.defense.map(d => Math.hypot(d.x - a.x, d.z - a.z))) * 100) / 100);
+    assert.ok(s.contestDist >= 0.84 && s.xPts > 0 && s.xPts <= 2.82);
+    assert.equal(g.advanced.home.xPts, s.xPts);
+    assert.equal(a.xPts, s.xPts);
+    assert.equal(g.advanced.away.contests, Number(s.contestDist <= 1.8));
+    assert.equal(g.score.home, points);
+    if (slot === 1) assert.equal(p.passer.ast, Number(success));
+    if (success) {
+      assert.equal(a.celebrateTicks, 8);
+      assert.equal(g.possession, 'away');
+      assert.equal(g.ball.state, 'inbound');
+      checkImpact(g, e, 'body_bump');
+    } else {
+      assert.equal(g.play, p);
+      assert.equal(p.phase, 'rebound_battle');
+      assert.equal(g.ball.state, 'rebound');
+    }
+    if (slot === 0) {
+      let remaining = 3;
+      g.on(evt.SHOT_EVENT, shot => {
+        if (shot.playerId === a.id && remaining) assert.equal(a.hot, --remaining);
+      });
+      checkUltimateReport(g);
+      assert.equal(remaining, 0);
+    } else checkUltimateReport(g);
+    assert.deepEqual(shots, g.shots);
+  }
+});
+
+test('defensive awakening blitzes the ball handler or leaves the possession intact on failure', () => {
+  for (const slot of [0, 4]) for (const success of [true, false]) {
+    const g = game(15);
+    g.begin('away');
+    const p = g.play, handler = p.attack[p.carrier], hero = g.lineups.home[slot];
+    hero.energy = 80;
+    const e = awaken(g, hero, success);
+    if (slot === 4) assert.equal(e.ultId, 'ult_no_fly_zone');
+    assert.equal(g.shots.length, 0);
+    assert.equal(g.momentum, success ? 12 : 4);
+    assert.deepEqual([hero.stl, handler.tov], success ? [1, 1] : [0, 0]);
+    if (success) {
+      assert.equal(g.possession, 'home');
+      assert.ok(g.play.fast && g.play.offTov && g.play.outlet === hero);
+      checkImpact(g, e, 'body_bump');
+    } else {
+      assert.equal(g.play, p);
+      assert.equal(g.possession, 'away');
+    }
+    checkUltimateReport(g);
+  }
+});
+
+test('in-flight awakening preserves attempts, gives the center a block and protects an announced result', () => {
+  for (const [slot, success] of [[4, true], [4, false], [0, true]]) {
+    const g = game(21);
+    g.begin('away');
+    g.ultRand = () => 0.999;
+    while (!g.play.released) g.advance();
+    const p = g.play, hero = g.lineups.home[slot];
+    assert.equal(g.possession, 'away');
+    assert.equal(g.ball.state, 'shot');
+    hero.energy = 90;
+    const e = awaken(g, hero, success);
+    if (success) {
+      assert.equal(g.shots.length, 1);
+      assert.equal(p.shooter.fga, 1);
+      assert.equal(p.shooter.xPts, p.xPts);
+      assert.equal(g.shots[0].made, false);
+      assert.equal(g.shots[0].blocked, slot === 4);
+      assert.equal(g.possession, 'home');
+      assert.ok(g.play.fast);
+      if (slot === 4) {
+        assert.equal(hero.blk, 1);
+        assert.equal(e.ultId, 'ult_no_fly_zone');
+        checkImpact(g, e, 'block');
+      } else {
+        assert.deepEqual([hero.stl, p.shooter.tov, p.shooter.oreb], [1, 1, 1]);
+      }
+    } else {
+      assert.equal(g.shots.length, 0);
+      assert.equal(hero.blk, 0);
+      assert.equal(g.momentum, 4);
+      assert.equal(g.play, p);
+      assert.equal(g.ball.state, 'shot');
+    }
+    checkUltimateReport(g);
+  }
+  const g = game(1);
+  while (!g.activeUltimate) g.advance();
+  const p = g.play, locked = p.pendingUltimate, attempts = g.shots.length;
+  const hero = g.lineups.home[0];
+  hero.energy = 90;
+  const e = awaken(g, hero, true);
+  assert.equal(e.outcomeTag, 'boxout');
+  assert.equal(p.pendingUltimate, locked);
+  assert.equal(g.shots.length, attempts);
+  while (g.shots.length === attempts) g.advance();
+  assert.equal(g.shots.at(-1).made, locked.kind === 'guard' ? !locked.success : locked.success);
+  assert.equal(hero.hot, 3);
+  checkUltimateReport(g);
+});
+
+test('cinema freezes at release for 48 timer ticks at 1x and 2x, including the first substep', () => {
+  for (const speed of [1, 2]) {
+    const g = game(4, speed);
+    let trigger;
+    g.once(evt.ULTIMATE, e => { trigger = { e, tick: g.physicsTick }; });
+    for (let i = 0; i < 6000 && !trigger; i++) g.tick();
+    assert.ok(trigger);
+    assert.equal(g.physicsTick, trigger.tick);
+    assert.equal(g.ball.progress, 0);
+    assert.equal(g.status, 'live');
+    assert.equal(g.ultPauseTicks, 48);
+    const s = g.snapshot();
+    assert.deepEqual(s.activeUltimate, trigger.e);
+    assert.notEqual(s.activeUltimate, g.activeUltimate);
+    const json = JSON.stringify(s);
+    assert.ok(Buffer.byteLength(json) < 36000);
+    assert.ok(deflateRawSync(JSON.stringify({ type: evt.SNAPSHOT, payload: s }), { level: 1 }).length < 24 * 1024);
+    let frames = 0;
+    g.on(evt.SNAPSHOT, () => frames++);
+    for (let i = 1; i <= 48; i++) {
+      g.tick();
+      assert.equal(g.physicsTick, trigger.tick);
+      assert.equal(g.clock, s.clock);
+      assert.equal(g.ultPauseTicks, 48 - i);
+      assert.equal(g.activeUltimate, i === 48 ? null : trigger.e);
+    }
+    assert.equal(frames, 48);
+    g.tick();
+    assert.equal(g.physicsTick, trigger.tick + speed);
+    g.dispose();
+  }
+});
+
+test('ult_done matches the current ID, holds at 0x and yields immediately to timeout, advance or 4x', () => {
+  for (const release of ['match', 'empty', 'timeout', 'advance', 'speed', 'direct']) {
+    const g = game(9, 2);
+    const e = awaken(g, g.lineups.home[0], true);
+    assert.equal(g.status, 'live');
+    assert.equal(g.activeUltimate, e);
+    g.handleCommand({ type: cmd.SET_SPEED, speed: 0 });
+    g.tick();
+    assert.equal(g.physicsTick, 0);
+    assert.equal(g.ultPauseTicks, 48);
+    g.handleCommand({ type: cmd.ULTIMATE_DONE, ultEventId: 'stale' });
+    assert.equal(g.activeUltimate, e);
+    g.handleCommand({ type: cmd.SET_SPEED, speed: 1 });
+    if (release === 'match' || release === 'empty') {
+      let frame;
+      g.once(evt.SNAPSHOT, s => { frame = s; });
+      g.handleCommand({ type: cmd.ULTIMATE_DONE, payload: release === 'match' ? { ultEventId: e.ultEventId } : {} });
+      assert.equal(frame.activeUltimate, null);
+      g.tick();
+      assert.equal(g.physicsTick, 1);
+    } else if (release === 'timeout') {
+      g.handleCommand({ type: cmd.CALL_TIMEOUT });
+      assert.equal(g.status, 'timeout');
+    } else if (release === 'advance') {
+      g.advance();
+      assert.equal(g.physicsTick, 1);
+    } else {
+      if (release === 'speed') g.handleCommand({ type: cmd.SET_SPEED, speed: 4 });
+      else g.speed = 4;
+      g.tick();
+      assert.equal(g.physicsTick, 4);
+    }
+    assert.equal(g.ultPauseTicks, 0);
+    assert.equal(g.activeUltimate, null);
+  }
+});
+
+test('cinema never stalls 4x or simToEnd, including fast-forward from an announced shot', () => {
+  const fast = game(4), live = game(4, 4), resumed = game(4, 2);
+  while (!resumed.activeUltimate) resumed.advance();
+  for (const g of [fast, live, resumed]) {
+    g.on(evt.ULTIMATE, () => {
+      assert.equal(g.ultPauseTicks, 0);
+      assert.equal(g.activeUltimate, null);
+    });
+    if (g === live) for (let i = 0; !g.completed && i < 4500; i++) g.tick();
+    else g.simToEnd();
+    assert.ok(g.completed && g.ultCount > 0);
+    assert.equal(g.activeUltimate, null);
+    assert.equal(g.ultPauseTicks, 0);
+    assert.deepEqual(g.ultHistory, fast.ultHistory);
+    assert.deepEqual(g.shots, fast.shots);
+    assert.deepEqual(g.score, fast.score);
+  }
+});
+
+test('WebSocket reconnect restores cinema and coach:ult_done releases it on all connections', async t => {
+  const { matchId } = await request('/match/start', { speed: 2 });
+  const coach = connect(matchId);
+  t.after(() => coach.ws.terminate());
+  await coach.wait(evt.SNAPSHOT);
+  const skill = coach.send({ type: cmd.TRIGGER_SKILL, playerId: user + '_1' });
+  const e = await skill(evt.ULTIMATE);
+  checkUltimate(e, await skill(evt.CUTIN), 'coach_awaken');
+  const hold = await coach.send({ type: cmd.SET_SPEED, speed: 0 })(evt.SNAPSHOT, s => s.speed === 0);
+  assert.deepEqual(hold.activeUltimate, e);
+  const spectator = connect(matchId);
+  t.after(() => spectator.ws.terminate());
+  const restored = await spectator.wait(evt.SNAPSHOT);
+  assert.deepEqual(restored.activeUltimate, e);
+  const first = coach.frames.length;
+  const skip = spectator.send({ type: cmd.ULTIMATE_DONE, payload: { ultEventId: e.ultEventId } });
+  const cleared = await skip(evt.SNAPSHOT, s => s.activeUltimate === null);
+  const other = await coach.wait(evt.SNAPSHOT, s => s.activeUltimate === null, first);
+  assert.equal(cleared.clock, hold.clock);
+  assert.equal(other.clock, hold.clock);
+  assert.equal(other.status, 'live');
+  assert.equal(other.speed, 0);
+  const final = await coach.send({ type: cmd.SIM_TO_END })(evt.FINAL);
+  checkReport(final.report);
 });
 
 test('startup upgrades only legacy artwork and the missing G48 analytics, once, after roster changes',()=>{

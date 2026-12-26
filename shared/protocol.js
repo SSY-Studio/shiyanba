@@ -2,6 +2,9 @@
 // COURT BOSS // Frozen REST & WebSocket Protocol Contract (Client <-> Server)
 // ============================================================================
 
+// GET /api/roster, /api/scout/:teamId and /api/trade/market enrich every roster player with
+// ultId, ultName, ultEn, ultTrigger, ultKind, ultTheme, ultArt, ultDesc and visualProfileId.
+// art remains the original player portrait (nullable), independent of the ultimate cut-out.
 export const API_ENDPOINTS = {
   // League & Season
   LEAGUE_STATE: '/api/league/state',              // GET -> { season, day, userTeamId, teams, standings, nextGame, news, recentMatches }
@@ -41,11 +44,24 @@ export const API_ENDPOINTS = {
 // rebound_boxout, pass and celebrate. Both benches also include ratings.
 // liveAnalytics includes xPts, winProb, momentumSeries (10 s buckets), attackZones,
 // advanced, leadChanges, ties, recentShots (last 24) and tacticalEdge.
+// publicPlayer (including both benches) adds ultId, ultName, ultEn, ultTrigger, ultKind,
+// ultTheme, ultArt, ultReady, awakened (hot > 0), hot, visualProfileId, heightCm, weightKg.
+// snapshot().activeUltimate is a copy of the current match:ultimate payload or null.
+// match:ultimate is paired with match:cutin. Automatic results are fixed at release,
+// then booked exactly once on arrival at the rim. The payload is:
+// { ultEventId, ultId, kind, archetype, theme, soundId,
+//   playerId, playerName, playerNameEn, jerseyNum, pos, side, targetId, targetName,
+//   skillName, skillEn, triggerReason, omenLine, art, eyeAnchor, palette,
+//   source: 'auto' | 'coach_awaken', success: boolean, outcomeTag, outcomeHeadline,
+//   outcomeDetail, pointsAwarded, statTag, worldOrigin: [x,y,z], targetPos: [tx,ty,tz],
+//   contextNote, durations: { omenSec: 1.15, cutinSec: 1.45, climaxSec: 2.25,
+//   landSec: 0.95, totalSec: 5.8 }, awakenedShots }
 // Server -> Client frame types:
 export const WS_SERVER_EVENTS = {
   SNAPSHOT: 'match:snapshot',       // 15Hz real-time state: { matchId, status, clock, quarter, shotClock, score, possession, ball, players[10], homeStats, awayStats, teamFouls, timeouts, momentum, activeTactics, venueId, plateMode, playContext, contacts, liveAnalytics }
   CALLOUT: 'match:callout',         // 3-tier narrative callout + world-space pop/speech: { id, category, headline, detail, side, popText?, popColor?, worldPos?: [x,y,z], speech?: { playerId, text } }
   CUTIN: 'match:cutin',             // Dramatic skill/tactic cut-in banner: { playerId, playerName, jerseyNum, side, skillName, skillEn, desc, art? }
+  ULTIMATE: 'match:ultimate',       // Full result and four-stage cinema cues, as above.
   DARE_OFFER: 'match:dare_offer',   // Clutch timeout dare challenge with burning fuse: { dareId, clock, title, description, durationSec, rewardText, riskText }
   SHOT_EVENT: 'match:shot_event',   // Shot + rim VFX: { playerId, side, made, points, zone, courtX, courtZ, swish, buzzerBeater, xPts, contestDist, openCatch, lane }
   FINAL: 'match:final',             // Match finished + full Broadcast Analytics reportId
@@ -57,7 +73,8 @@ export const WS_CLIENT_COMMANDS = {
   SET_TACTICS: 'coach:tactics',     // { offensePlay?, defenseScheme?, intensity? }
   CALL_TIMEOUT: 'coach:timeout',    // {} -> pauses clock, restores stamina + triggers coach huddle / dare
   SUBSTITUTE: 'coach:sub',          // { outPlayerId, inPlayerId }
-  TRIGGER_SKILL: 'coach:skill',     // { playerId } -> activates star player clutch skill if energy ready
+  TRIGGER_SKILL: 'coach:skill',     // { playerId? } -> 75 energy, immediate ultimate and three awakened shots
+  ULTIMATE_DONE: 'coach:ult_done',  // { ultEventId? } -> release matching cinema pause, ignore stale IDs
   RESOLVE_DARE: 'coach:dare',       // { dareId, accept: boolean }
   SIM_TO_END: 'coach:sim_end',      // {} -> fast-forwards remaining possessions immediately and emits FINAL
   SET_VENUE_PLATE: 'coach:plate',   // { plateMode: 'day' | 'dusk' | 'night' }
