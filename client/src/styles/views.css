@@ -659,9 +659,9 @@
   overscroll-behavior: contain;
 }
 
-#inspect-art-toggle:not([hidden]) {
+#inspect-modes {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 3px;
   margin-bottom: 10px;
   border: 2px solid var(--paper);
@@ -669,7 +669,7 @@
   padding: 3px;
 }
 
-#inspect-art-toggle button,
+#inspect-modes button,
 .ult-preview-btn {
   background: var(--ink-row);
   color: var(--paper);
@@ -678,8 +678,8 @@
   font: 400 16px/1.1 var(--font-display);
 }
 
-#inspect-art-toggle button:hover { background: var(--blue); }
-#inspect-art-toggle button[aria-pressed="true"] {
+#inspect-modes button:hover { background: var(--blue); }
+#inspect-modes button[aria-pressed="true"] {
   color: var(--ink);
   background: var(--accent);
 }
@@ -1306,4 +1306,102 @@
     width: 92px;
     bottom: 6%;
   }
+}
+
+/* Two editions of the same season poster. */
+.mode-chooser {
+  display: grid;
+  grid-template-columns: 1fr 1.28fr;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.mode-chooser button {
+  position: relative;
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 14px 42px 14px 22px;
+  border: 3px solid var(--ink);
+  box-shadow: 5px 5px 0 var(--ink);
+  color: var(--paper);
+  background: repeating-linear-gradient(-65deg, transparent 0 14px, #fbf0d90c 14px 22px),
+    linear-gradient(105deg, var(--ink) 14%, #962323 76%, var(--red));
+  text-align: left;
+}
+.mode-chooser button + button {
+  background: radial-gradient(#0a103248 1px, transparent 1.3px) 1px 2px/6px 6px,
+    linear-gradient(105deg, #101a4d 28%, #27378a 69%, var(--blue));
+}
+.mode-chooser button:hover { border-color: var(--accent); }
+.mode-chooser button::after {
+  content: '↗';
+  position: absolute;
+  right: 14px;
+  top: 15px;
+  font: 28px/1 var(--font-display);
+  color: var(--accent);
+}
+.mode-chooser span { font: 400 30px/1.1 var(--font-display); transform: rotate(-2deg); }
+.mode-chooser b { color: var(--accent); font: 800 italic 23px/1 var(--font-num); }
+.mode-chooser small { font: 500 13px/1.45 var(--font-body); }
+.cards-header .para-tabs { flex-wrap: wrap; }
+.card-micro-header { align-items: center; letter-spacing: .03em; }
+.card-watermark-name { top: 37px; }
+.card-jersey-big { top: 66px; }
+.card-micro-header span:first-child {
+  background: var(--ink);
+  color: var(--paper);
+  padding: 4px 6px;
+  font: 700 11px/1.1 var(--font-body);
+}
+.card-layer-art img + .card-crest { display: none; }
+.card-crest { width: 68%; height: 84%; margin: auto; }
+.academy-card .card-layer-bg { background: #192a56; }
+.academy-card .card-layer-bg svg, .academy-card .card-layer-burst { display: none; }
+#inspect-modal [hidden] { display: none; }
+#inspect-model {
+  position: relative;
+  width: min(370px, 84vw);
+  aspect-ratio: 5/7;
+  border: 4px solid var(--ink);
+  box-shadow: 6px 6px 0 var(--ink);
+  background: radial-gradient(#0a103240 1px, transparent 1.4px) 2px 1px/6px 6px,
+    repeating-conic-gradient(from 8deg at 50% 42%, #2f419b 0 8deg, transparent 8deg 17deg),
+    linear-gradient(#101a4d, #27378a);
+  color: var(--paper);
+  text-align: center;
+}
+#inspect-model canvas { width: 100%; height: calc(100% - 46px); touch-action: none; cursor: grab; display: block; }
+#inspect-model canvas:active { cursor: grabbing; }
+#inspect-model > div {
+  background: var(--ink);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 46px;
+  padding: 0 10px;
+  font: 17px var(--font-display);
+}
+#inspect-model button { color: var(--ink); background: var(--accent); padding: 6px 12px; }
+@media (max-width: 1180px) and (min-width: 761px) {
+  .topnav .nav-btn { font-size: 14px; padding-inline: 7px; }
+  .topbar { gap: 8px; padding-inline: 10px; }
+  .topbar .season-chip { display: none; }
+}
+@media (max-width: 960px) and (min-width: 761px) {
+  .topbar .brand-title, .topbar #topbar-live-cta { display: none; }
+}
+@media (max-width: 760px) {
+  .topbar .topnav { gap: 0; }
+  .topnav .nav-btn { flex: 1; font-size: clamp(11px, 3vw, 13px); white-space: normal; padding: 5px 2px; }
+  .mode-chooser { grid-template-columns: 1fr; gap: 10px; }
+  .mode-chooser button { padding: 10px 36px 10px 14px; }
+  .mode-chooser span { font-size: 24px; }
+  .mode-chooser b { font-size: 18px; }
+  .mode-chooser small { font-size: 12px; }
+  .cards-header .para-tab { font-size: 14px; }
+  .card-micro-header span:first-child { font-size: 9px; padding: 3px; }
+  .card-micro-header span + span { display: none; }
+  #inspect-modal { padding: 16px 12px 28px; }
+  .inspect-modal-layout { gap: 16px; }
 }

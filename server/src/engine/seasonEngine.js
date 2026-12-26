@@ -1,5 +1,5 @@
-import { POSITIONS } from '../../../shared/basketball-constants.js';
-import { seedLeague } from '../db/seed.js';
+import { POSITIONS, canonicalPlayerId } from '../../../shared/basketball-constants.js';
+import { reseedLeague } from '../db/seed.js';
 import { assignSlots,decode,fail,finances,meta,roster,tactics,team,teamInfo,transaction } from '../db/store.js';
 import { analyze,projectMatchupWinPct,validateTactics } from './tacticsMath.js';
 import { MatchEngine,seededRandom } from './matchEngine.js';
@@ -83,6 +83,7 @@ export function updateLineup(db,starterIds) {
   return transaction(db,()=>{
     const { userTeamId }=meta(db);
     const ids=roster(db,userTeamId).map(p=>p.id);
+    if (Array.isArray(starterIds)) starterIds = starterIds.map(canonicalPlayerId);
     if (!Array.isArray(starterIds) || starterIds.length!==5 || new Set(starterIds).size!==5 ||
       !starterIds.every(id=>ids.includes(id))) fail('首发必须是五名不同的本队球员');
     assignSlots(db,[...starterIds,...ids.filter(id=>!starterIds.includes(id))]);
@@ -143,12 +144,9 @@ export function advanceDay(db) {
 }
 
 export function resetLeague(db,matchManager) {
-  matchManager?.dispose();
+  matchManager?.dispose({ careerOnly: true });
   return transaction(db,()=>{
-    db.exec(`DELETE FROM news; DELETE FROM schedule; DELETE FROM matches; DELETE FROM draft_picks;
-      DELETE FROM players; DELETE FROM teams; DELETE FROM league_meta;
-      DELETE FROM sqlite_sequence WHERE name='news';`);
-    seedLeague(db);
+    reseedLeague(db);
     return getLeagueState(db);
   });
 }

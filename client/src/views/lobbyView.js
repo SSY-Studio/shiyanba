@@ -119,6 +119,10 @@ export function createLobbyView(root, ctx) {
       : `⚡ 重整旗鼓 · 冲击榜首!!`;
 
     root.innerHTML = `
+      <nav class="mode-chooser" aria-label="选择模式">
+        <button data-mode="career"><span>生涯模式 <b>CAREER</b></span><small>固定 5 核起步 · 经营球队 · 交易补强</small></button>
+        <button data-mode="classic"><span>经典对战 <b>CLASSIC</b></span><small>24 人全开放 · 猜拳先手 · 8 秒 1-1 选秀 · 10v10 名单 5v5 决战</small></button>
+      </nav>
       <div class="lobby-stage">
         <!-- Left Sticky 5-Layer 2.5D Poster Stage -->
         <div class="lobby-poster-zone">
@@ -259,6 +263,8 @@ export function createLobbyView(root, ctx) {
       heroTilt: -2.4,
     });
 
+    root.querySelector('[data-mode="career"]').onclick = () => ctx.openPrematch(oppTeam.id);
+    root.querySelector('[data-mode="classic"]').onclick = () => ctx.navigate('classic');
     ctx.warmOnIntent(root.querySelector('#lobby-prematch-btn'), 'prematch');
     root.querySelector('#lobby-prematch-btn')?.addEventListener('click', () => {
       ctx.openPrematch(oppTeam.id);

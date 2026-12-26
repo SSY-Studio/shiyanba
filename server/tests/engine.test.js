@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import WebSocket from 'ws';
 import { COURT_SIM, CBA_RULES, MATCH_RULES, PHYSICS_SIM, PLAYER_ACTIONS, PLAY_PHASES,
-  CONTACT_KINDS, ULTIMATE_RULES, ULTIMATE_SKILLS, PLAYER_VISUAL_PROFILES,
+  CONTACT_KINDS, SHIYAN_24, POSITIONS, getShiyanPlayer, ULTIMATE_RULES, ULTIMATE_SKILLS, PLAYER_VISUAL_PROFILES,
   getUltimateForPlayer, getVisualProfileForPlayer } from '../../shared/basketball-constants.js';
 import { computeUltimateOkRate, evaluateAutoUltimate } from '../src/engine/ultimates.js';
 import { initPlayerBody, resolveCollisions, steerPlayer } from '../src/engine/physics.js';
@@ -22,6 +22,7 @@ import { computeSpacingGravity,evaluateTacticalMatchup,getFatigueMultiplier,getF
   projectMatchupWinPct } from '../src/engine/tacticsMath.js';
 import { getTradeMarket,evaluateTrade } from '../src/engine/tradeEngine.js';
 import { MatchEngine } from '../src/engine/matchEngine.js';
+import { ClassicDraftEngine } from '../src/engine/classicDraftEngine.js';
 
 // Scope the process temp directory to server/tests/ even on Windows. Restore the
 // environment as soon as the per-run temporary directory has been allocated.
@@ -39,14 +40,19 @@ const dir=isolatedDir();
 const dbPath=path.join(dir,'league.sqlite');
 const user='crimson_flame', rival='lingnan_knights';
 let api, db, base;
+let now = 1000000, roll = 0;
+const classicOptions = { now: () => now, random: () => roll };
 before(async()=>{
-  api=createCourtBossServer({dbPath});
+  api=createCourtBossServer({dbPath, classicOptions});
   db=api.db;
   api.server.listen(0,'127.0.0.1');
   await once(api.server,'listening');
   base=`http://127.0.0.1:${api.server.address().port}`;
 });
-beforeEach(()=>resetLeague(db,api.matchManager));
+beforeEach(() => {
+  resetLeague(db, api.matchManager);
+  roll = 0;
+});
 after(async()=>{
   await api?.close();
   for (const suffix of ['','-wal','-shm']) rmSync(dbPath+suffix,{force:true});
@@ -106,7 +112,7 @@ function checkReport(report,count=20) {
   }
 }
 
-test('SQLite seed is durable and contains exact Flow art, benches, payrolls and G48',()=>{
+test('SQLite seed is durable and contains canonical card art, benches, payrolls and G48',()=>{
   assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys,1);
   assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
   const market=getTradeMarket(db);
@@ -116,7 +122,7 @@ test('SQLite seed is durable and contains exact Flow art, benches, payrolls and 
     assert.equal(t.roster.filter(p=>p.isStarter).length,5);
     assert.equal(t.picks.length,4);
     assert.ok(t.picks.every(p=>p.ownerTeamId===p.originalTeamId));
-    assert.ok(t.roster.every(p=>p.teamId===user || p.art===null));
+    assert.ok(t.roster.every(p=>p.art===(getShiyanPlayer(p.id)?.art ?? null)));
   }
   assert.equal(market.freeAgents.length,12);
   assert.equal(market.draftPicks.length,32);
@@ -124,23 +130,23 @@ test('SQLite seed is durable and contains exact Flow art, benches, payrolls and 
   assert.equal(db.prepare('SELECT COUNT(*) n FROM players WHERE team_id IS NOT NULL').get().n,80);
   const {starters,bench,team:t}=getRosterPayload(db);
   assert.deepEqual([t.nameCn,t.nameEn,t.shortCn,t.abbr,t.coachCn,t.coachEn,t.wins,t.losses,t.streak],
-    ['赤焰飓风','CRIMSON FLAME','赤焰','FLM','林战','LIN ZHAN',33,15,3]);
-  assert.deepEqual(starters.map(p=>[p.nameCn,p.jersey,p.pos,p.ovr,p.pot,p.age,p.salary,p.tier,p.trait,p.traitEn,p.shards]),[
-    ['陆 燃',7,'PG',94,97,24,36,'prismatic','电光第一步','LIGHTNING FIRST STEP',['#9b1b22','#e2311f','#1b56e0','#ffd34d']],
-    ['林 澈',11,'SG',91,94,25,31.5,'prismatic','冰血三分箭','ICE-VEIN 3PT ARROW',['#12327a','#1b56e0','#e2311f','#ffd34d']],
-    ['陈 锋',3,'SF',88,91,26,22,'gold','战斧滑翔机','TOMAHAWK GLIDER',['#9e550e','#ef4a2a','#18936a','#ffd34d']],
-    ['周 岳',15,'PF',84,86,27,14.5,'gold','铁血篮板王','IRON GLASS CRASHER',['#0c5240','#18936a','#e2311f','#ffd34d']],
-    ['雷 震',24,'C',89,90,28,24,'gold','禁区禁飞区','NO-FLY ZONE RIM',['#8a1920','#101a4d','#f3ae2b','#ffd34d']],
+    ['实验赤焰飓风','CRIMSON FLAME','赤焰','FLM','林战','LIN ZHAN',33,15,3]);
+  assert.deepEqual(starters.map(p => [p.id, p.nameCn, p.jersey, p.pos, p.ovr, p.lineupSlot]), [
+    ['s03', '单曦', 8, 'PG', 89, 0], ['s02', '范潇宁', 9, 'SG', 84, 1],
+    ['s12', '杜彦霏', 14, 'SF', 85, 2], ['s06', '杨添淇', 6, 'PF', 86, 3], ['s09', '马博', 1, 'C', 87, 4],
   ]);
-  for (const p of starters) assert.equal(p.art,`/assets/player-${p.pos.toLowerCase()}.webp`);
-  assert.deepEqual(bench.map(p=>[p.nameCn,p.ovr,p.salary,p.art]),[
-    ['苏默',79,6.8,null],['季衡',81,8.4,null],['韩硕',78,5.6,null],['许阳',77,3.4,null],['沈拓',80,7.8,null],
+  assert.ok(starters.every(p => p.isStarter && p.teamId === user && p.art === p.ultArt));
+  assert.deepEqual(bench.map(p => [p.id, p.ovr, p.salary, p.art]), [
+    [user+'_b1',74,3.6,null], [user+'_b2',76,4.8,null], [user+'_b3',73,3.2,null],
+    [user+'_b4',72,2.4,null], [user+'_b5',75,4,null],
   ]);
+  for (const p of bench) assert.equal(p.ultId, 'ult_role_' + p.pos.toLowerCase());
+  assert.equal(db.prepare("SELECT value FROM league_meta WHERE key='seeded_version'").get().value, '2');
   assert.equal(getMatchHistory(db).length,1);
   const report=getMatchReport(db,'match_g48_seed');
   checkReport(report);
   assert.deepEqual([report.scoreboard.homeScore,report.scoreboard.awayScore,report.mvp.nameCn,
-    report.mvp.art,report.mvp.bannerArt],[108,101,'陆 燃','/assets/player-pg.webp','/assets/mvp-banner.webp']);
+    report.mvp.art,report.mvp.bannerArt],[108,101,'单曦','/assets/cards/s03.webp','/assets/mvp-banner.webp']);
   db.prepare("UPDATE teams SET chemistry=77 WHERE id=?").run(user);
   const reopened=openDatabase({dbPath});
   try {
@@ -233,25 +239,27 @@ test('tactical counters, mismatch targeting, shooter gravity, fatigue and foul t
   assert.ok(projectMatchupWinPct(home,home)>50);
 });
 
-const swap=(partner,a,b)=>({partnerTeamId:partner,sendPlayerIds:[user+'_'+a],receivePlayerIds:[partner+'_'+b]});
+const swap = (partner, a, b) => ({
+  partnerTeamId: partner, sendPlayerIds: [roster(db, user)[a-1].id], receivePlayerIds: [roster(db, partner)[b-1].id],
+});
 
 test('salary matching, apron, roster limits and ownership apply to both teams',async()=>{
   const market=await request('/trade/market');
   assert.deepEqual(market.cbaRules,CBA_RULES);
-  const accepted=await request('/trade/evaluate',swap(rival,6,8));
+  const accepted=await request('/trade/evaluate',swap(rival,2,2));
   assert.ok(accepted.legal && accepted.aiAccepted && accepted.aiScore>=55);
   const illegal=evaluateTrade(db,swap(rival,9,10));
   assert.ok(!illegal.legal && illegal.capErrors.some(e=>e.includes('125%')));
-  const apron=evaluateTrade(db,swap('iron_dukes',7,8));
+  const apron=evaluateTrade(db,swap('iron_dukes',1,1));
   assert.equal(apron.partnerPayrollBefore,182);
   assert.ok(!apron.legal && apron.capErrors.some(e=>e.includes('FIRST_APRON')));
-  assert.equal(evaluateTrade(db,swap('iron_dukes',7,7)).legal,true);
+  assert.equal(evaluateTrade(db,swap('iron_dukes',1,3)).legal,true);
   for (const n of [3,6]) {
     const e=evaluateTrade(db,{partnerTeamId:rival,sendPlayerIds:market.userTeam.roster.slice(0,n).map(p=>p.id)});
     assert.equal(e.capErrors.filter(m=>m.includes('ROSTER_BOUNDS')).length,n===6?2:1);
   }
-  for (const bad of [{sendPlayerIds:['fa_2']},{sendPlayerIds:[user+'_5',user+'_5']},
-    {sendPickIds:[rival+'_2027_r1']},{receivePlayerIds:[user+'_1']},{receivePickIds:['missing']}]) {
+  for (const bad of [{sendPlayerIds:['fa_2']},{sendPlayerIds:['s09','s09']},
+    {sendPickIds:[rival+'_2027_r1']},{receivePlayerIds:['s03']},{receivePickIds:['missing']}]) {
     assert.equal(evaluateTrade(db,{partnerTeamId:rival,...bad}).legal,false);
   }
   await request('/trade/evaluate',{partnerTeamId:user},400);
@@ -267,10 +275,10 @@ test('salary matching, apron, roster limits and ownership apply to both teams',a
 });
 
 test('execute trade commits roster, picks and news together and rejects a replay',async()=>{
-  const proposal={...swap(rival,6,8),sendPickIds:[user+'_2027_r1'],receivePickIds:[rival+'_2028_r2']};
+  const proposal={...swap(rival,2,2),sendPickIds:[user+'_2027_r1'],receivePickIds:[rival+'_2028_r2']};
   const result=await request('/trade/execute',proposal);
   assert.equal(result.success,true);
-  assert.ok(result.updatedRoster.allPlayers.some(p=>p.id===rival+'_8'));
+  assert.ok(result.updatedRoster.allPlayers.some(p=>p.id==='s07'));
   for (const id of [user,rival]) {
     const ps=roster(db,id);
     assert.equal(ps.filter(p=>p.isStarter).length,5);
@@ -279,14 +287,14 @@ test('execute trade commits roster, picks and news together and rejects a replay
   const read=db.prepare('SELECT owner_team_id t FROM draft_picks WHERE id=?');
   assert.equal(read.get(proposal.sendPickIds[0]).t,rival);
   assert.equal(read.get(proposal.receivePickIds[0]).t,user);
-  assert.equal(roster(db,rival).find(p=>p.id===user+'_6').teamId,rival);
+  assert.equal(roster(db,rival).find(p=>p.id==='s02').teamId,rival);
   assert.equal(getLeagueState(db).news[0].id,result.newsItem.id);
   await request('/trade/execute',proposal,400);
   assert.equal(getLeagueState(db).news.length,7);
 });
 
 test('FA exception allows $6.5M, rejects over-cap deals and preserves waived lineup on failure',async()=>{
-  const high=await request('/trade/sign-fa',{playerId:'fa_1',waivePlayerId:user+'_9'},400);
+  const high=await request('/trade/sign-fa',{playerId:'fa_1',waivePlayerId:user+'_b4'},400);
   assert.match(high.error,/6\.5M/);
   assert.equal(roster(db,user).length,10);
   await request('/trade/sign-fa',{playerId:'fa_6',waivePlayerId:rival+'_9'},400);
@@ -295,7 +303,7 @@ test('FA exception allows $6.5M, rejects over-cap deals and preserves waived lin
   assert.equal(success.signedPlayer.isStarter,false);
   assert.equal(success.updatedRoster.allPlayers.length,11);
   await request('/trade/sign-fa',{playerId:'fa_6'},400);
-  const second=await request('/trade/sign-fa',{playerId:'fa_7',waivePlayerId:user+'_2'});
+  const second=await request('/trade/sign-fa',{playerId:'fa_7',waivePlayerId:'s02'});
   assert.equal(second.waivedPlayer.teamId,null);
   assert.equal(second.waivedPlayer.lineupSlot,null);
   assert.equal(second.updatedRoster.starters.length,5);
@@ -377,8 +385,8 @@ test('live REST + 15 Hz WebSocket, coach commands, reconnection, final event and
   assert.ok(replaced.homeBench.some(p=>p.id===outgoing.id));
   const skill=live.send({type:cmd.TRIGGER_SKILL});
   const cutin=await skill(evt.CUTIN);
-  assert.equal(cutin.skillName,'电光第一步');
-  assert.equal(cutin.jerseyNum,7);
+  assert.equal(cutin.skillName,'Logo超远穿心');
+  assert.equal(cutin.jerseyNum,8);
   const ultimate=await skill(evt.ULTIMATE);
   assert.equal(ultimate.source,'coach_awaken');
   assert.equal(ultimate.playerId,cutin.playerId);
@@ -439,7 +447,7 @@ function game(seed,speed=1) {
 
 test('fast-forward completes under 100 ms with the same game as 1x and 4x, including overtime',()=>{
   // This seed reaches the end of regulation in a tie.
-  const seed=142;
+  const seed=24;
   const fast=game(seed);
   const frames=[];
   fast.on(evt.SNAPSHOT,s=>frames.push(s));
@@ -581,7 +589,7 @@ test('day advance settles an active road game once and credits the correct home 
 });
 
 test('the cap-space route allows larger FA contracts after waiving a high salary',async()=>{
-  const signed=await request('/trade/sign-fa',{playerId:'fa_1',waivePlayerId:user+'_1'});
+  const signed=await request('/trade/sign-fa',{playerId:'fa_1',waivePlayerId:'s03'});
   assert.equal(signed.updatedRoster.salarySummary.payroll,138.5);
   assert.equal(signed.waivedPlayer.teamId,null);
   assert.equal(signed.signedPlayer.isStarter,false);
@@ -591,7 +599,7 @@ test('the cap-space route allows larger FA contracts after waiving a high salary
 test('late write failures roll back the entire transaction for a trade and a season game',async()=>{
   const {executeTrade}=await import('../src/engine/tradeEngine.js');
   const before=getTradeMarket(db);
-  const proposal={...swap(rival,6,8),sendPickIds:[user+'_2027_r1']};
+  const proposal={...swap(rival,2,2),sendPickIds:[user+'_2027_r1']};
   assert.equal(evaluateTrade(db,proposal).aiAccepted,true);
   db.exec("CREATE TEMP TRIGGER refuse_news BEFORE INSERT ON news BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
   try {
@@ -629,12 +637,15 @@ test('the fourth quarter offers a challenge, resolves a scoring run, and AI call
 });
 
 test('inclusive salary limits, legal lowball rejection and directly executable GM counters',()=>{
-  const offer=swap(rival,6,7);
-  const declined=evaluateTrade(db,offer);
+  const declined=evaluateTrade(db,swap(rival,2,3));
   assert.equal(declined.legal,true);
   assert.ok(declined.aiScore<55 && !declined.aiAccepted && declined.counterOffer);
   assert.equal(evaluateTrade(db,declined.counterOffer).aiAccepted,true);
   const salary=db.prepare('UPDATE players SET salary=? WHERE id=?');
+  const offer=swap(rival,6,7);
+  // Isolate the boundary fixture from academy salaries while retaining the $160M payroll.
+  salary.run(6.8,user+'_b1');
+  salary.run(20.8,'s02');
   // Exactly 125% of $6.80M plus the $0.25M buffer is legal.
   salary.run(8.75,rival+'_7');
   assert.equal(evaluateTrade(db,offer).legal,true);
@@ -643,16 +654,16 @@ test('inclusive salary limits, legal lowball rejection and directly executable G
   // The standard formula would permit this salary, but $178.00M switches
   // the acquiring club to dollar-for-dollar matching at the boundary.
   salary.run(8,rival+'_7');
-  salary.run(52.8,user+'_1');
+  salary.run(52.8,'s03');
   const apron=evaluateTrade(db,offer);
   assert.equal(apron.userPayrollBefore,176.8);
   assert.equal(apron.userPayrollAfter,178);
   assert.ok(apron.capErrors.some(e=>e.includes('FIRST_APRON')));
-  salary.run(16.75,user+'_1');
+  salary.run(16.75,'s03');
   salary.run(10.05,rival+'_7');
   const cap=evaluateTrade(db,offer);
   assert.equal(cap.userPayrollAfter,144);
-  salary.run(12.75,user+'_1');
+  salary.run(12.75,'s03');
   const within=evaluateTrade(db,offer);
   assert.equal(within.userPayrollAfter,140);
   assert.equal(within.legal,true);
@@ -705,6 +716,8 @@ test('15 Hz collision sweeps keep all pairs separated and emit bounded, expiring
   const seen=new Map(), kinds=new Set();
   let stagger=false, bumps=false, seals=false, screenCount=0;
   while (!g.completed) {
+    // A turnover or the horn may replace the play on the same tick as contact.
+    const currentPlay = g.play;
     g.advance();
     verifySeparation(g.bodies);
     assert.ok(g.contacts.length<=4);
@@ -730,7 +743,7 @@ test('15 Hz collision sweeps keep all pairs separated and emit bounded, expiring
           screenCount++;
           const defender=g.bodies.find(a=>a.id===c.targetId);
           assert.ok(defender.staggerTicks>=7 && defender.staggerTicks<=13);
-          assert.ok(g.play.screenHit);
+          assert.ok(currentPlay.screenHit);
         }
       }
       assert.ok(g.physicsTick-seen.get(c.id)<7);
@@ -1033,8 +1046,8 @@ test('scoring counts ties across changes of leader, bench, second chances and tu
 });
 
 test('late regulation and OT snapshots stay compact in JSON and compressed WebSocket frames',()=>{
-  const g=game(142);
-  const fast=game(142);
+  const g=game(24);
+  const fast=game(24);
   const start=performance.now();
   fast.simToEnd();
   const elapsed=performance.now()-start;
@@ -1062,41 +1075,41 @@ test('late regulation and OT snapshots stay compact in JSON and compressed WebSo
   g.dispose();
 });
 
-const signatures = [
-  ['crimson_flame_1', 'ult_lightning_step', '电光第一步', 'ankle_break_drive', 'lightning'],
-  ['crimson_flame_2', 'ult_ice_arrow', '冰血三分箭', 'deep_three_arrow', 'frost'],
-  ['crimson_flame_3', 'ult_tomahawk', '战斧滑翔机', 'tomahawk_slam', 'flame'],
-  ['crimson_flame_4', 'ult_iron_glass', '铁血篮板王', 'putback_quake', 'quake'],
-  ['crimson_flame_5', 'ult_no_fly_zone', '禁区禁飞区', 'chasedown_fortress', 'fortress'],
-  ['lingnan_knights_1', 'ult_imperial_symphony', '铁骑交响曲', 'symphony_dime', 'symphony'],
-  ['bay_thunder_1', 'ult_thunder_stepback', '雷霆后撤步', 'stepback_dagger', 'lightning'],
-  ['iron_dukes_1', 'ult_iron_iso', '铁城孤胆破', 'iso_bulldoze', 'quake'],
+const archetypes = [
+  'ankle_break_drive', 'deep_three_arrow', 'tomahawk_slam', 'putback_quake', 'chasedown_fortress',
+  'symphony_dime', 'stepback_dagger', 'iso_bulldoze',
 ];
+const themes = ['lightning', 'frost', 'flame', 'quake', 'fortress', 'symphony', 'lightning', 'quake'];
+const signatureTypes = [4,1,1,0,7,4,5,5,4,6,2,0,3,6,2,5,3,5,0,0,2,6,4,3];
 
-test('v3 frozen rules, signature and role artwork, themes and lookup precedence', () => {
+test('24 signature skills and five role fallbacks have the correct art, themes and lookup precedence', () => {
   assert.deepEqual(ULTIMATE_RULES, {
     maxPerMatch: 6, cooldownTicks: 150, awakenCost: 75, awakenOverdriveShots: 3, cinemaPauseTicks: 48,
   });
   assert.equal(evt.ULTIMATE, 'match:ultimate');
   assert.equal(evt.CUTIN, 'match:cutin');
   assert.equal(cmd.ULTIMATE_DONE, 'coach:ult_done');
-  assert.equal(Object.keys(ULTIMATE_SKILLS).length, 13);
-  for (const [playerId, id, name, archetype, theme] of signatures) {
+  assert.equal(Object.keys(ULTIMATE_SKILLS).length, 29);
+  assert.equal(new Set(Object.values(ULTIMATE_SKILLS).map(u => u.nameCn)).size, 29);
+  for (const [i, type] of signatureTypes.entries()) {
+    const playerId = 's' + String(i + 1).padStart(2, '0');
     const u = getUltimateForPlayer(playerId);
-    assert.equal(u, ULTIMATE_SKILLS[id]);
-    assert.deepEqual([u.playerId, u.nameCn, u.archetype, u.theme], [playerId, name, archetype, theme]);
+    assert.equal(u, ULTIMATE_SKILLS['ult_' + playerId]);
+    assert.deepEqual([u.playerId, u.pos, u.archetype, u.theme],
+      [playerId, getShiyanPlayer(playerId).pos, archetypes[type], themes[type]]);
+    assert.deepEqual(u.eyeAnchor, [0.5, 0.24]);
   }
   for (const [i, pos] of ['PG', 'SG', 'SF', 'PF', 'C'].entries()) {
     const u = getUltimateForPlayer({ id: 'fa', pos });
     assert.equal(u, ULTIMATE_SKILLS['ult_role_' + pos.toLowerCase()]);
     assert.equal(u.playerId, undefined);
-    assert.deepEqual([u.pos, u.archetype, u.theme], [pos, signatures[i][3], signatures[i][4]]);
+    assert.deepEqual([u.pos, u.archetype, u.theme], [pos, archetypes[i], themes[i]]);
   }
   assert.equal(getUltimateForPlayer('unknown'), ULTIMATE_SKILLS.ult_role_pg);
-  assert.equal(getUltimateForPlayer({ id: user + '_1', ultId: 'ult_ice_arrow' }), ULTIMATE_SKILLS.ult_ice_arrow);
+  assert.equal(getUltimateForPlayer({ id: 's03', ultId: 'ult_s02' }), ULTIMATE_SKILLS.ult_s02);
   for (const [id, u] of Object.entries(ULTIMATE_SKILLS)) {
     assert.equal(u.id, id);
-    assert.equal(u.kind, u.pos === 'C' ? 'guard' : 'attack');
+    assert.equal(u.kind, u.archetype === 'chasedown_fortress' ? 'guard' : 'attack');
     assert.equal(u.theme, u.soundId);
     for (const key of ['nameCn', 'nameEn', 'triggerSummary', 'omenLine', 'okHeadline', 'missHeadline', 'desc']) {
       assert.ok(u[key]?.trim(), id + ' ' + key);
@@ -1105,8 +1118,7 @@ test('v3 frozen rules, signature and role artwork, themes and lookup precedence'
     assert.equal(u.palette.length, 4);
     for (const c of u.palette) assert.match(c, /^#[a-f0-9]{6}$/i);
     assert.ok(u.eyeAnchor.length === 2 && u.eyeAnchor.every(v => v > 0 && v < 1));
-    const art = u.playerId && !u.playerId.startsWith(user) ? 'rival' : u.pos.toLowerCase();
-    assert.equal(u.art, `/assets/ult/ult-${art}.webp`);
+    assert.equal(u.art, u.playerId ? `/assets/cards/${u.playerId}.webp` : `/assets/ult/ult-${u.pos.toLowerCase()}.webp`);
   }
 });
 
@@ -1115,26 +1127,30 @@ test('24 bespoke face profiles resolve by player, visual ID and stable free-agen
   assert.equal(profiles.length, 24);
   assert.equal(new Set(profiles.map(p => p.seed)).size, 24);
   assert.equal(new Set(profiles.map(p => p.hair.style)).size, 24);
-  assert.equal(profiles.filter(p => p.glasses).length, 6);
-  let n = 0;
-  for (const [teamId, count] of [[user, 10], [rival, 5], ['bay_thunder', 5], ['iron_dukes', 4]]) {
-    for (let i = 1; i <= count; i++) {
-      const playerId = teamId + '_' + i;
-      const visualProfileId = 'v' + String(++n).padStart(2, '0');
-      const p = PLAYER_VISUAL_PROFILES[playerId];
-      assert.deepEqual([p.id, p.playerId], [visualProfileId, playerId]);
-      assert.equal(getVisualProfileForPlayer(playerId), p);
-      assert.equal(getVisualProfileForPlayer(visualProfileId), p);
-      assert.equal(getVisualProfileForPlayer({ id: 'unknown', visualProfileId }), p);
-      for (const key of ['seed', 'w', 'j', 'l', 'ear', 'bodyW']) assert.ok(Number.isFinite(p[key]));
-      for (const c of [p.skin, p.skinShadow, p.accessories.sneakerAccent]) assert.match(c, /^#[a-f0-9]{6}$/i);
-      if (p.glasses) assert.ok(['rect', 'half', 'round'].includes(p.glasses[0]));
-      for (const key of ['style', 'c', 'sp', 'n', 'cu', 'part', 'F', 'T', 'S', 'pk']) assert.ok(key in p.hair);
-      assert.equal(p.hair.F.length, 9);
-      assert.equal(p.hair.T.length, 9);
-      assert.ok(p.hair.pk.every(tuft => tuft.length === 5));
-      for (const key of ['headband', 'sleeve', 'wristband']) assert.ok(key in p.accessories);
-    }
+  assert.equal(profiles.filter(p => p.glasses).length, 13);
+  const { s09, s16, s19, s20, s22 } = PLAYER_VISUAL_PROFILES;
+  assert.ok(s09.glasses && s16.glasses);
+  assert.equal(s19.accessories.headband, '#7c2238');
+  assert.deepEqual([s20.beard, s20.hairColor, s20.tattoo], [true, '#8e4934', 'right_forearm']);
+  assert.deepEqual([s22.glasses, s22.skin, s22.hair.style], [null, '#c98a5c', 'curl_fade']);
+  const alias = 'umxyf53rah6bq';
+  assert.equal(getShiyanPlayer(alias), getShiyanPlayer('s22'));
+  assert.equal(getUltimateForPlayer(alias), ULTIMATE_SKILLS.ult_s22);
+  assert.equal(getVisualProfileForPlayer(alias), s22);
+  for (const { id: playerId, visualProfileId } of SHIYAN_24) {
+    const p = PLAYER_VISUAL_PROFILES[playerId];
+    assert.deepEqual([p.id, p.playerId], [visualProfileId, playerId]);
+    assert.equal(getVisualProfileForPlayer(playerId), p);
+    assert.equal(getVisualProfileForPlayer(visualProfileId), p);
+    assert.equal(getVisualProfileForPlayer({ id: 'unknown', visualProfileId }), p);
+    for (const key of ['seed', 'w', 'j', 'l', 'ear', 'bodyW']) assert.ok(Number.isFinite(p[key]));
+    for (const c of [p.skin, p.skinShadow, p.accessories.sneakerAccent]) assert.match(c, /^#[a-f0-9]{6}$/i);
+    if (p.glasses) assert.ok(['rect', 'half', 'round'].includes(p.glasses[0]));
+    for (const key of ['style', 'c', 'sp', 'n', 'cu', 'part', 'F', 'T', 'S', 'pk']) assert.ok(key in p.hair);
+    assert.equal(p.hair.F.length, 9);
+    assert.equal(p.hair.T.length, 9);
+    assert.ok(p.hair.pk.every(tuft => tuft.length === 5));
+    for (const key of ['headband', 'sleeve', 'wristband']) assert.ok(key in p.accessories);
   }
   for (const id of ['north_mammoths_1', 'free_agent_33', 'solar_storm_9']) {
     const p = getVisualProfileForPlayer(id);
@@ -1154,7 +1170,7 @@ test('REST roster, scouting and trade market enrich players without replacing po
     assert.deepEqual([p.ultId, p.ultName, p.ultEn, p.ultTrigger, p.ultKind, p.ultTheme, p.ultArt, p.ultDesc,
       p.visualProfileId], [u.id, u.nameCn, u.nameEn, u.triggerSummary, u.kind, u.theme, u.art, u.desc,
       getVisualProfileForPlayer(p.id).id]);
-    assert.equal(p.art, p.teamId === user && p.isStarter ? `/assets/player-${p.pos.toLowerCase()}.webp` : null);
+    assert.equal(p.art, getShiyanPlayer(p.id)?.art ?? null);
   }
   const s = game(1).snapshot();
   assert.equal(s.activeUltimate, null);
@@ -1274,31 +1290,34 @@ test('20 seeds lock automatic results at release and book shots, assists, blocks
 test('automatic gates respect the role, live situation, stamina, cooldown boundary and cap', () => {
   // Give only the named player enough stamina to trigger. The rest of the
   // possession stays eligible for ordinary basketball, even on a failed gate.
-  const cases = [
-    ['ult_lightning_step', { zone: 'mid', contestDist: 2.5 }, { contestDist: 2.51 }],
-    ['ult_ice_arrow', { zone: 'three', three: true }, { zone: 'mid', three: false }],
-    ['ult_tomahawk', { zone: 'mid', fast: true }, { fast: false }],
-    ['ult_iron_glass', { zone: 'mid', oreb: true }, { oreb: false }],
-    ['ult_no_fly_zone', { zone: 'rim' }, { zone: 'three' }],
-    ['ult_imperial_symphony', { passCount: 2 }, { passCount: 1 }],
-    ['ult_thunder_stepback', { zone: 'mid', contestDist: 2.6 }, { contestDist: 2.61 }],
-    ['ult_iron_iso', { offense: 'iso_clutch' }, { offense: 'horns_pnr' }],
-    ['ult_role_pg', { zone: 'paint', screenHit: true }, { screenHit: false }],
-    ['ult_role_sg', { zone: 'three', three: true, openCatch: true }, { openCatch: false }],
-    ['ult_role_sf', { zone: 'rim' }, { zone: 'mid' }],
-    ['ult_role_pf', { zone: 'rim', oreb: true }, { oreb: false }],
-    ['ult_role_c', { zone: 'paint' }, { zone: 'mid' }],
-  ];
-  for (const [id, allowed, denied] of cases) {
-    const u = ULTIMATE_SKILLS[id];
-    const homeId = u.playerId?.replace(/_\d+$/, '') ?? 'solar_storm';
-    const g = new MatchEngine({ db, homeTeam: team(db, homeId), awayTeam: team(db, 'north_mammoths'), seed: 40 });
+  const gates = {
+    ankle_break_drive: [{ zone: 'mid', contestDist: 2.5 }, { contestDist: 2.51 }],
+    deep_three_arrow: [{ zone: 'three', three: true }, { zone: 'mid', three: false }],
+    tomahawk_slam: [{ zone: 'mid', fast: true }, { fast: false }],
+    putback_quake: [{ zone: 'mid', oreb: true }, { oreb: false }],
+    chasedown_fortress: [{ zone: 'rim' }, { zone: 'three' }],
+    symphony_dime: [{ passCount: 2 }, { passCount: 1 }],
+    stepback_dagger: [{ zone: 'mid', contestDist: 2.6 }, { contestDist: 2.61 }],
+    iso_bulldoze: [{ offense: 'iso_clutch' }, { offense: 'horns_pnr' }],
+    ult_role_pg: [{ zone: 'paint', screenHit: true }, { screenHit: false }],
+    ult_role_sg: [{ zone: 'three', three: true, openCatch: true }, { openCatch: false }],
+    ult_role_sf: [{ zone: 'rim' }, { zone: 'mid' }],
+    ult_role_pf: [{ zone: 'rim', oreb: true }, { oreb: false }],
+    ult_role_c: [{ zone: 'paint' }, { zone: 'mid' }],
+  };
+  for (const u of Object.values(ULTIMATE_SKILLS)) {
+    const { id, playerId } = u;
+    const [allowed, denied] = gates[id] ?? gates[u.archetype];
+    const homeId = playerId ? db.prepare('SELECT team_id FROM players WHERE id=?').get(playerId).team_id : user;
+    const opponent = homeId === user ? rival : user;
+    const g = new MatchEngine({ db, homeTeam: team(db, homeId), awayTeam: team(db, opponent), seed: 40 });
+    const a = g.players.home.find(a => a.ultId === id);
+    if (a.slot >= 5) g.swap(g.lineups.home[POSITIONS.indexOf(a.pos)], a);
     if (u.kind === 'guard') g.begin('away');
     const p = g.play;
-    const a = g.lineups.home.find(a => a.ultId === id);
     for (const b of g.bodies) b.stamina = 24;
     if (u.kind === 'guard') a.x = p.dir * 12;
-    else if (id === 'ult_imperial_symphony') p.shooter = p.attack[2];
+    else if (u.archetype === 'symphony_dime') p.shooter = p.attack.find(b => b !== a);
     else p.shooter = a;
     p.passer = u.kind === 'guard' ? p.shooter : a;
     p.shooter.x = p.dir * 11;
@@ -1401,7 +1420,7 @@ test('awakening rejects low energy and bench players without spending energy or 
 });
 
 test('immediate offensive awakening measures real shots, handles misses and retains three overdrive shots', () => {
-  for (const [slot, zone, success] of [[0, 'rim', true], [1, 'three', true], [1, 'three', false],
+  for (const [slot, zone, success] of [[0, 'three', true], [1, 'three', true], [1, 'three', false],
     [2, 'rim', true], [3, 'rim', false], [4, 'rim', true], [6, 'three', true]]) {
     const g = game(8);
     if (slot > 4) g.swap(g.lineups.home[slot - 5], g.players.home[slot]);
@@ -1460,7 +1479,7 @@ test('defensive awakening blitzes the ball handler or leaves the possession inta
     const p = g.play, handler = p.attack[p.carrier], hero = g.lineups.home[slot];
     hero.energy = 80;
     const e = awaken(g, hero, success);
-    if (slot === 4) assert.equal(e.ultId, 'ult_no_fly_zone');
+    if (slot === 4) assert.equal(e.ultId, 'ult_s09');
     assert.equal(g.shots.length, 0);
     assert.equal(g.momentum, success ? 12 : 4);
     assert.deepEqual([hero.stl, handler.tov], success ? [1, 1] : [0, 0]);
@@ -1497,7 +1516,7 @@ test('in-flight awakening preserves attempts, gives the center a block and prote
       assert.ok(g.play.fast);
       if (slot === 4) {
         assert.equal(hero.blk, 1);
-        assert.equal(e.ultId, 'ult_no_fly_zone');
+        assert.equal(e.ultId, 'ult_s09');
         checkImpact(g, e, 'block');
       } else {
         assert.deepEqual([hero.stl, p.shooter.tov, p.shooter.oreb], [1, 1, 1]);
@@ -1620,7 +1639,7 @@ test('WebSocket reconnect restores cinema and coach:ult_done releases it on all 
   const coach = connect(matchId);
   t.after(() => coach.ws.terminate());
   await coach.wait(evt.SNAPSHOT);
-  const skill = coach.send({ type: cmd.TRIGGER_SKILL, playerId: user + '_1' });
+  const skill = coach.send({ type: cmd.TRIGGER_SKILL, playerId: 's03' });
   const e = await skill(evt.ULTIMATE);
   checkUltimate(e, await skill(evt.CUTIN), 'coach_awaken');
   const hold = await coach.send({ type: cmd.SET_SPEED, speed: 0 })(evt.SNAPSHOT, s => s.speed === 0);
@@ -1648,7 +1667,7 @@ test('startup upgrades only legacy artwork and the missing G48 analytics, once, 
   const write=db.prepare('UPDATE matches SET report_json=? WHERE id=?');
   write.run(JSON.stringify(old),fresh.matchId);
   write.run('{}','match_g48_seed');
-  db.prepare("UPDATE players SET art='/assets/player-pg.png',team_id=NULL,lineup_slot=NULL,is_starter=0 WHERE id=?").run(user+'_1');
+  db.prepare("UPDATE players SET art='/assets/cards/s03.png',team_id=NULL,lineup_slot=NULL,is_starter=0 WHERE id=?").run('s03');
   db.prepare('UPDATE teams SET chemistry=73 WHERE id=?').run(user);
   const before=db.prepare('SELECT * FROM teams ORDER BY id').all();
   const beforeMatches=db.prepare('SELECT id,created_at,home_score,away_score FROM matches ORDER BY id').all();
@@ -1659,10 +1678,393 @@ test('startup upgrades only legacy artwork and the missing G48 analytics, once, 
       assert.deepEqual(reopened.prepare('SELECT id,created_at,home_score,away_score FROM matches ORDER BY id').all(),beforeMatches);
       assert.deepEqual(getMatchReport(reopened,'match_g48_seed'),original);
       assert.deepEqual(getMatchReport(reopened,fresh.matchId),{...old,example:'/assets/demo.webp'});
-      const row=reopened.prepare('SELECT art,team_id FROM players WHERE id=?').get(user+'_1');
-      assert.equal(row.art,'/assets/player-pg.webp');
+      const row=reopened.prepare('SELECT art,team_id FROM players WHERE id=?').get('s03');
+      assert.equal(row.art,'/assets/cards/s03.webp');
       assert.equal(row.team_id,null);
       if (i) assert.equal(reopened.prepare('SELECT total_changes() n').get().n,0);
     } finally { reopened.close(); }
   }
+});
+
+test('a v1 save is reseeded atomically once, while a v2 save retains changes after reopening', () => {
+  db.exec(`UPDATE league_meta SET value='1' WHERE key='seeded_version';
+    UPDATE teams SET chemistry=42 WHERE is_user=1;
+    CREATE TRIGGER reject_seed BEFORE INSERT ON players BEGIN SELECT RAISE(ABORT, 'seed failed'); END;`);
+  try {
+    assert.throws(() => openDatabase({ dbPath }), /seed failed/);
+    assert.equal(team(db, user).chemistry, 42);
+    assert.equal(db.prepare("SELECT value FROM league_meta WHERE key='seeded_version'").get().value, '1');
+    assert.equal(getMatchHistory(db).length, 1);
+  } finally {
+    db.exec('DROP TRIGGER reject_seed');
+  }
+  const fresh = openDatabase({ dbPath });
+  try {
+    assert.equal(team(fresh, user).chemistry, 91);
+    assert.equal(fresh.prepare("SELECT value FROM league_meta WHERE key='seeded_version'").get().value, '2');
+    assert.equal(roster(fresh, user)[0].id, 's03');
+    assert.equal(fresh.prepare('SELECT COUNT(*) AS n FROM players').get().n, 92);
+    assert.deepEqual(fresh.prepare('PRAGMA foreign_key_check').all(), []);
+    checkReport(getMatchReport(fresh, 'match_g48_seed'));
+    fresh.exec('UPDATE teams SET chemistry=79 WHERE is_user=1');
+  } finally { fresh.close(); }
+  const again = openDatabase({ dbPath });
+  try { assert.equal(team(again, user).chemistry, 79); } finally { again.close(); }
+});
+
+test('catalog has 24 unique cards, balanced positions, ranked skills and live ownership through roster moves', async () => {
+  const { players } = await request('/catalog/24');
+  const expected = {
+    crimson_flame: ['s02', 's03', 's06', 's09', 's12'],
+    lingnan_knights: ['s07', 's18', 's20'], bay_thunder: ['s14', 's15', 's21'],
+    iron_dukes: ['s13', 's16', 's22'], silver_hunters: ['s10', 's11', 's23'],
+    north_mammoths: ['s08', 's19', 's24'], solar_storm: ['s04', 's05'], qinglan_academy: ['s01', 's17'],
+  };
+  assert.equal(players.length, 24);
+  assert.equal(new Set(players.map(p => p.visualProfileId)).size, 24);
+  assert.equal(new Set(players.map(p => p.ultId)).size, 24);
+  for (const [teamId, ids] of Object.entries(expected)) {
+    assert.deepEqual(players.filter(p => p.ownerTeamId === teamId).map(p => p.id), ids);
+  }
+  assert.deepEqual(POSITIONS.map(pos => players.filter(p => p.pos === pos).length), [5, 5, 5, 5, 4]);
+  for (const [i, p] of players.entries()) {
+    assert.equal(p.id, 's' + String(i + 1).padStart(2, '0'));
+    assert.equal(p.art, '/assets/cards/' + p.id + '.webp');
+    assert.equal(p.ultArt, p.art);
+    assert.equal(p.isUserOwned, p.ownerTeamId === user);
+    assert.ok(p.isStarter && p.salary > 0 && p.contractYears >= 1);
+    const owner = team(db, p.ownerTeamId);
+    assert.deepEqual([p.ownerTeamName, p.ownerTeamColor], [owner.nameCn, owner.primaryColor]);
+    assert.deepEqual(p.ultimate, getUltimateForPlayer(p.id));
+    assert.deepEqual(p.ratings, roster(db, owner.id).find(a => a.id === p.id).ratings);
+    assert.deepEqual(Object.keys(p.ratings), ['sht', 'fin', 'ply', 'def', 'ath']);
+    assert.equal(Object.values(p.ratings).reduce((a, b) => a + b) / 5, p.ovr);
+    assert.ok(p.ovr >= 76 && p.ovr <= 96 && p.bio && p.trait && p.kitPalette.sleeveless);
+    assert.ok(['2401班', '其他球员'].includes(p.classGroup));
+    assert.ok(['solid', 'vstripes', 'hstripes', 'half', 'sash', 'side'].includes(p.kitPalette.pattern));
+    for (const key of ['primary', 'secondary', 'number', 'shorts', 'socks', 'sneakerAccent']) {
+      assert.match(p.kitPalette[key], /^#[0-9a-f]{6}$/i);
+    }
+  }
+  const ranked = players.toSorted((a, b) => a.draftRank - b.draftRank);
+  assert.ok(ranked.every((p, i) => p.draftRank === i + 1 && (!i || p.ovr <= ranked[i - 1].ovr)));
+  assert.deepEqual(ranked.slice(0, 12).map(p => p.ovr), [96, 95, 92, 89, 88, 87, 87, 86, 85, 85, 85, 84]);
+  assert.deepEqual(ranked.slice(0, 3).map(p => p.nameCn), ['Messi', 'C. Ronaldo', 'Bellingham']);
+  const catalog = async id => (await request('/catalog/24')).players.find(p => p.id === id);
+  await request('/trade/execute', swap(rival, 2, 2));
+  assert.equal((await catalog('s02')).ownerTeamId, rival);
+  assert.equal((await catalog('s07')).isUserOwned, true);
+  await request('/roster/lineup', { starterIds: roster(db, user).slice(5).map(p => p.id) });
+  assert.equal((await catalog('s07')).isStarter, false);
+  await request('/trade/sign-fa', { playerId: 'fa_6', waivePlayerId: 's07' });
+  const waived = await catalog('s07');
+  assert.deepEqual([waived.ownerTeamId, waived.ownerTeamName, waived.ownerTeamColor, waived.isUserOwned],
+    [null, null, null, false]);
+});
+
+test('the original Bellingham ID resolves on both sides of a trade without bypassing ownership or duplicates', async () => {
+  const alias = 'umxyf53rah6bq';
+  const offer = { partnerTeamId: 'iron_dukes', sendPlayerIds: ['s03'], receivePlayerIds: [alias] };
+  assert.deepEqual(evaluateTrade(db, offer), evaluateTrade(db, { ...offer, receivePlayerIds: ['s22'] }));
+  assert.equal(evaluateTrade(db, { ...offer, receivePlayerIds: ['s22', alias] }).legal, false);
+  const accepted = { ...offer, sendPlayerIds: ['s03', user + '_b4'],
+    sendPickIds: getTradeMarket(db).userTeam.picks.map(p => p.id) };
+  const result = await request('/trade/execute', accepted);
+  const player = result.updatedRoster.allPlayers.find(p => p.id === 's22');
+  assert.equal(player.nameCn, 'Bellingham');
+  assert.equal(player.ultId, 'ult_s22');
+  const starterIds = [alias, 's02', 's12', 's06', 's09'];
+  assert.equal((await request('/roster/lineup', { starterIds })).starters[0].id, 's22');
+  await request('/roster/lineup', { starterIds: [alias, 's22', ...starterIds.slice(2)] }, 400);
+});
+
+test('attacking awakenings give the swiss-army guard a putback and the foul hunter a real bonus free throw', () => {
+  for (const [home, id] of [['qinglan_academy', 's01'], ['solar_storm', 's05']]) {
+    const g = new MatchEngine({ db, homeTeam: team(db, home), awayTeam: team(db, rival), seed: 5 });
+    const a = g.lineups.home.find(p => p.id === id);
+    a.energy = 100;
+    const skill = awaken(g, a, true);
+    assert.equal(skill.pointsAwarded, 2);
+    assert.equal(g.shots[0].isDunk, id === 's01');
+    assert.equal(g.shots[0].foul, id === 's05');
+    assert.equal(a.fta, id === 's05' ? 1 : 0);
+    assert.equal(a.pts, 2 + a.ftm);
+    assert.equal(g.teamFouls.away, a.fta);
+    checkUltimateReport(g);
+    g.dispose();
+  }
+});
+
+const rooms = '/classic/rooms';
+async function draftRoom(options = {}, choice = 'paper') {
+  const room = await request(rooms, options);
+  const url = rooms + '/' + room.roomId;
+  const draft = await request(url + '/rps', { seat: 0, choice });
+  assert.equal(draft.phase, 'draft');
+  return { url, draft };
+}
+
+test('classic rooms validate options, isolate seats and resolve repeated RPS ties before awarding the first turn', async () => {
+  for (const invalid of [{ opponentMode: 'human' }, { autoPickMode: 'client' }, { venueId: 'fake' }, { plateMode: 'noon' }]) {
+    await request(rooms, invalid, 400);
+  }
+  await request(rooms + '/missing', undefined, 404);
+  const room = await request(rooms, { opponentMode: 'ai', autoPickMode: 'rank', venueId: 'lnsy_j_west', plateMode: 'night' });
+  assert.deepEqual([room.phase, room.currentSeat, room.pickDeadlineAt, room.rpsRound], ['rps', null, null, 1]);
+  assert.deepEqual(room.seats.map(s => [s.seat, s.side, s.controller]), [[0, 'home', 'human'], [1, 'away', 'ai']]);
+  assert.deepEqual(room.pool.map(p => p.draftRank), Array.from({ length: 24 }, (_, i) => i + 1));
+  assert.equal(new Set(room.pool.map(p => p.id)).size, 24);
+  const url = rooms + '/' + room.roomId;
+  for (const action of ['pick', 'ai-step', 'quick-draft', 'lineup', 'start-match']) await request(url + '/' + action, {}, 409);
+  await request(url + '/rps', { seat: 1, choice: 'paper' }, 403);
+  await request(url + '/rps', { choice: 'invalid' }, 400);
+  for (const round of [1, 2]) {
+    const tie = await request(url + '/rps', { seat: 0, choice: 'rock' });
+    assert.deepEqual([tie.rpsResult.tie, tie.rpsRound, tie.phase, tie.firstPickSeat], [true, round + 1, 'rps', null]);
+  }
+  const won = await request(url + '/rps', { seat: 0, choice: 'paper' });
+  assert.deepEqual([won.rpsResult.winnerSeat, won.currentSeat, won.firstPickSeat, won.aiPending], [0, 0, 0, false]);
+  assert.equal(won.pickDeadlineAt, won.serverNow + 8000);
+  await request(url + '/rps', { choice: 'scissors' }, 409);
+  await request(url + '/ai-step', {}, 409);
+  const other = await draftRoom({}, 'scissors');
+  assert.deepEqual([other.draft.firstPickSeat, other.draft.currentSeat, other.draft.aiPending], [1, 1, true]);
+  await request(other.url + '/pick', { playerId: 's20' }, 409);
+  const ai = await request(other.url + '/ai-step', {});
+  assert.equal(ai.picks[0].seat, 1);
+  assert.equal(ai.currentSeat, 0);
+  assert.deepEqual(await request(url), won);
+});
+
+test('classic draft alternates exactly 20 single selections with 4 left and rejects duplicates and forged seats', async () => {
+  const { url, draft } = await draftRoom();
+  let room = draft;
+  await request(url + '/pick', { playerId: 's03', seat: 1 }, 403);
+  await request(url + '/pick', { playerId: 'fa_1', seat: 0 }, 400);
+  for (let i = 0; i < 20; i++) {
+    assert.equal(room.currentSeat, i % 2);
+    assert.equal(room.aiPending, i % 2 === 1);
+    if (room.aiPending) {
+      await request(url + '/pick', { playerId: room.pool[0].id }, 409);
+      room = await request(url + '/ai-step', {});
+    } else {
+      if (i) await request(url + '/pick', { playerId: 's22' }, 400);
+      const playerId = i ? room.pool[0].id : 'umxyf53rah6bq';
+      room = await request(url + '/pick', { playerId, seat: 0 });
+    }
+    assert.equal(room.picks.length, i + 1);
+    assert.equal(room.pool.length, 23 - i);
+    assert.equal(room.picks[i].seat, i % 2);
+    assert.equal(room.picks[0].playerId, 's22');
+  }
+  assert.deepEqual([room.phase, room.currentSeat, room.pickDeadlineAt, room.aiPending], ['lineup', null, null, false]);
+  assert.equal(new Set([...room.picks.map(p => p.playerId), ...room.pool.map(p => p.id)]).size, 24);
+  for (const seat of room.seats) {
+    assert.equal(seat.playerIds.length, 10);
+    assert.equal(seat.starterIds.length, 5);
+    assert.equal(seat.benchIds.length, 5);
+    assert.deepEqual(seat.playerIds.toSorted(), [...seat.starterIds, ...seat.benchIds].sort());
+  }
+  for (const action of ['pick', 'ai-step', 'quick-draft', 'config']) await request(url + '/' + action, {}, 409);
+});
+
+test('the server applies rank, custom priority and random picks precisely at 8000 ms on reads and actions', async () => {
+  const { url, draft } = await draftRoom();
+  for (const invalid of [{ autoPickMode: 'bad' }, { presetOrder: 's01' }, { presetOrder: ['s99'] },
+    { presetOrder: ['umxyf53rah6bq', 's22'] }]) await request(url + '/config', invalid, 400);
+  now += 7999;
+  await request(url + '/pick', { resolveTimeout: true }, 409);
+  assert.equal((await request(url)).picks.length, 0);
+  now++;
+  const rank = await request(url);
+  assert.equal(rank.picks[0].playerId, 's20');
+  assert.equal(rank.picks[0].source, 'timeout');
+  assert.equal(rank.pickDeadlineAt, draft.pickDeadlineAt + 8000);
+  const configured = await request(url + '/config', { autoPickMode: 'rank', presetOrder: ['s20', 's17'] });
+  assert.equal(configured.pickDeadlineAt, rank.pickDeadlineAt);
+  const ai = await request(url + '/ai-step', {});
+  now = ai.pickDeadlineAt;
+  const preset = await request(url + '/pick', { resolveTimeout: true, playerId: 's03' });
+  assert.equal(preset.picks[2].playerId, 's17');
+  assert.equal(preset.picks.length, 3);
+  const next = await request(url + '/ai-step', {});
+  const random = await request(url + '/config', { autoPickMode: 'random' });
+  roll = 0.72;
+  now = next.pickDeadlineAt;
+  const after = await request(url + '/pick', { seat: 0, playerId: random.pool[0].id });
+  assert.equal(after.picks.length, 5);
+  assert.equal(after.picks[4].playerId, random.pool[Math.floor(roll * random.pool.length)].id);
+  assert.equal(after.picks[4].source, 'timeout');
+  assert.equal(after.currentSeat, 1);
+  now += 15 * 8000;
+  const caughtUp = await request(url);
+  assert.equal(caughtUp.phase, 'lineup');
+  assert.equal(caughtUp.picks.length, 20);
+  assert.ok(caughtUp.picks.every((p, i) => p.seat === i % 2));
+  assert.deepEqual(await request(url), caughtUp);
+});
+
+test('quick draft honors AI first pick, finishes a partial draft and fills the best available starting five', async () => {
+  const { url } = await draftRoom({ autoPickMode: 'random' }, 'scissors');
+  const partial = await request(url + '/ai-step', {});
+  roll = 0.995;
+  const room = await request(url + '/quick-draft', {});
+  assert.equal(room.phase, 'lineup');
+  assert.deepEqual(room.picks[0], partial.picks[0]);
+  assert.equal(room.picks[1].playerId, partial.pool.at(-1).id);
+  assert.ok(room.picks.every((p, i) => p.seat === 1 - i % 2));
+  assert.deepEqual(room.seats.map(s => s.playerIds.length), [10, 10]);
+  assert.equal(room.pool.length, 4);
+  const ai = room.seats[1];
+  for (const [i, pos] of POSITIONS.entries()) {
+    const options = ai.playerIds.map(getShiyanPlayer).filter(p => p.pos === pos);
+    assert.equal(options.length, 2);
+    const starter = getShiyanPlayer(ai.starterIds[i]);
+    assert.equal(starter.pos, pos);
+    assert.equal(starter.ovr, Math.max(...options.map(p => p.ovr)));
+  }
+});
+
+test('classic WebSocket plays a complete 5v5 game with benches, tactics, skills and a report isolated from Career', async t => {
+  db.exec("UPDATE players SET fatigue=31 WHERE id='s20'");
+  const state = () => ['league_meta', 'schedule', 'teams', 'players', 'draft_picks', 'news', 'matches']
+    .map(table => db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').all());
+  const before = state();
+  const { url } = await draftRoom();
+  const ready = await request(url + '/quick-draft', {});
+  const [home, away] = ready.seats;
+  const starterIds = [...home.starterIds.slice(0, 4), home.benchIds[0]];
+  for (const invalid of [{ starterIds: starterIds.slice(1) }, { starterIds: Array(5).fill('s20') },
+    { starterIds: [away.playerIds[0], ...starterIds.slice(1)] }, { starterIds, intensity: 0 },
+    { starterIds, venueId: 'indoor' }, { starterIds, defenseScheme: 'unknown' }]) {
+    await request(url + '/lineup', invalid, 400);
+  }
+  assert.deepEqual(await request(url), ready);
+  const tactics = { offensePlay: 'five_out', defenseScheme: 'switch_all', intensity: 4 };
+  const lineup = await request(url + '/lineup', { starterIds, ...tactics, venueId: 'lnsy_l_ne', plateMode: 'night' });
+  assert.deepEqual(lineup.seats[0].starterIds, starterIds);
+  assert.equal(lineup.seats[0].benchIds.length, 5);
+  const { matchId, initialSnapshot: snap } = await request(url + '/start-match', {});
+  const game = api.matchManager.get(matchId);
+  t.after(() => api.matchManager.remove(matchId));
+  assert.ok(game.isClassic && snap.isClassic);
+  assert.deepEqual([snap.venueId, snap.plateMode, snap.gameLabel], ['lnsy_l_ne', 'night', 'CLASSIC']);
+  assert.deepEqual(snap.activeTactics.home, tactics);
+  assert.deepEqual(snap.players.filter(p => p.side === 'home').map(p => p.id), starterIds);
+  assert.deepEqual(snap.players.filter(p => p.side === 'away').map(p => p.id), away.starterIds);
+  assert.deepEqual(snap.homeBench.map(p => p.id), lineup.seats[0].benchIds);
+  assert.deepEqual(snap.awayBench.map(p => p.id), away.benchIds);
+  assert.ok([...snap.players, ...snap.homeBench, ...snap.awayBench].every(p => p.stamina === 100 && p.ultId === 'ult_' + p.id));
+  assert.equal((await request(url)).matchId, matchId);
+  await request(url + '/start-match', {}, 409);
+  await request(url + '/lineup', { starterIds }, 409);
+  const live = connect(matchId);
+  t.after(() => live.ws.terminate());
+  await live.wait(evt.SNAPSHOT);
+  const [incoming] = snap.homeBench;
+  const outPlayerId = starterIds.at(-1);
+  await live.send({ type: cmd.SUBSTITUTE, outPlayerId, inPlayerId: incoming.id })(evt.SNAPSHOT,
+    s => s.homeBench.some(p => p.id === outPlayerId) && s.players.some(p => p.id === incoming.id));
+  const skill = await live.send({ type: cmd.TRIGGER_SKILL, playerId: 's20' })(evt.ULTIMATE);
+  assert.equal(skill.ultId, 'ult_s20');
+  assert.equal(skill.source, 'coach_awaken');
+  await live.send({ type: cmd.SET_SPEED, speed: 4 })(evt.SNAPSHOT, s => s.speed === 4);
+  const end = live.send({ type: cmd.SIM_TO_END });
+  const final = await end(evt.FINAL);
+  const last = await end(evt.SNAPSHOT, s => s.status === 'final');
+  assert.ok(last.score.home > 0 && last.score.away > 0);
+  assert.deepEqual(last.score, final.score);
+  checkReport(final.report);
+  assert.equal(final.report.isClassic, true);
+  assert.ok(final.report.ultimates.some(u => u.ultEventId === skill.ultEventId && u.ultId === skill.ultId));
+  assert.ok(final.report.ultimates.every(u => u.ultId === 'ult_' + u.playerId));
+  assert.deepEqual(final.report.boxScore.map(p => p.id).sort(), ready.picks.map(p => p.playerId).sort());
+  assert.deepEqual(await request('/match/' + matchId + '/report'), final.report);
+  assert.equal((await request(url)).phase, 'final');
+  assert.deepEqual(state(), before);
+});
+
+test('career start, advance and reset do not adopt, settle or dispose a concurrent classic room', async t => {
+  const { url } = await draftRoom();
+  await request(url + '/quick-draft', {});
+  const { matchId } = await request(url + '/start-match', {});
+  t.after(() => api.matchManager.remove(matchId));
+  const classic = api.matchManager.get(matchId);
+  classic.handleCommand({ type: cmd.SET_SPEED, speed: 0 });
+  const career = await request('/matches/start', { speed: 0 });
+  assert.equal(career.initialSnapshot.isClassic, false);
+  assert.notEqual(career.matchId, matchId);
+  assert.equal((await request('/match/start', { speed: 0 })).matchId, career.matchId);
+  await request('/league/advance', {});
+  assert.equal(api.matchManager.get(career.matchId).completed, true);
+  assert.equal(classic.completed, false);
+  await request('/league/reset', {});
+  assert.equal(api.matchManager.get(matchId), classic);
+  assert.equal(classic.disposed, false);
+  checkReport(classic.simToEnd().report);
+  assert.equal((await request('/match/history')).length, 1);
+});
+
+test('AI thinking resolves on a server read after 900 ms, and late requests cannot pick twice', async () => {
+  const { url, draft } = await draftRoom({}, 'scissors');
+  now += 899;
+  assert.equal((await request(url)).picks.length, 0);
+  now++;
+  const moved = await request(url);
+  assert.equal(moved.picks.length, 1);
+  assert.equal(moved.picks[0].source, 'ai');
+  assert.equal(moved.pickDeadlineAt, draft.pickDeadlineAt + 900);
+  now += 8900;
+  const late = await request(url + '/pick', { playerId: 's17' });
+  assert.deepEqual(late.picks.map(p => p.source), ['ai', 'timeout', 'ai']);
+  assert.equal(late.currentSeat, 0);
+  assert.equal(late.pickDeadlineAt, now + 8000);
+});
+
+test('all 19 opposing stars have an executable Day 1 trade under the existing salary and AI rules', () => {
+  const market = getTradeMarket(db);
+  const targets = market.otherTeams.flatMap(t => t.roster.filter(p => getShiyanPlayer(p.id)));
+  assert.equal(targets.length, 19);
+  for (const p of targets) {
+    // Smaller salaries need a second contract to match the starter being offered.
+    const bundle = ['s13', 's18', 's23'].includes(p.id);
+    const proposal = {
+      partnerTeamId: p.teamId, sendPlayerIds: [bundle ? 's02' : 's03'],
+      receivePlayerIds: bundle ? [p.id, p.teamId + '_6'] : [p.id],
+    };
+    const result = evaluateTrade(db, proposal);
+    const deal = result.aiAccepted ? proposal : result.counterOffer;
+    assert.ok(deal?.receivePlayerIds.includes(p.id), p.nameCn);
+    assert.equal(evaluateTrade(db, deal).aiAccepted, true, p.nameCn);
+  }
+});
+
+test('room cleanup preserves live spectators and retains the report for one hour after the buzzer', t => {
+  const hour = 3600000;
+  let clock = 0;
+  const draft = new ClassicDraftEngine(api.matchManager, { now: () => clock, random: () => 0 });
+  const idle = draft.create().roomId;
+  const { roomId } = draft.create();
+  draft.act(roomId, 'rps', { choice: 'paper' });
+  draft.act(roomId, 'quickDraft');
+  const { matchId } = draft.act(roomId, 'startMatch');
+  const game = api.matchManager.get(matchId);
+  t.after(() => api.matchManager.remove(matchId));
+  const viewer = () => {};
+  game.on(evt.SNAPSHOT, viewer);
+  clock = hour;
+  draft.sweep();
+  assert.throws(() => draft.act(idle), { status: 404 });
+  assert.equal(api.matchManager.get(matchId), game);
+  clock += 10000;
+  game.simToEnd();
+  game.off(evt.SNAPSHOT, viewer);
+  clock += hour - 1;
+  draft.sweep();
+  assert.equal(api.matchManager.get(matchId).final.report.isClassic, true);
+  clock++;
+  draft.sweep();
+  assert.throws(() => draft.act(roomId), { status: 404 });
+  assert.equal(api.matchManager.get(matchId), undefined);
+  assert.equal(game.disposed, true);
 });

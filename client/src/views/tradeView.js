@@ -560,11 +560,25 @@ export function createTradeView(root, ctx) {
     }
   }
 
-  async function mount() {
+  async function mount(target) {
     try {
       await ctx.watch(['market'], (data) => {
         market = data;
         const others = getOtherTeams();
+        if (target) {
+          const partner = others.find((team) => team.id === target.teamId);
+          if (partner && getTeamPlayers(partner).some((p) => p.id === target.playerId)) {
+            tab = 'trade';
+            if (partnerId !== partner.id) {
+              receivePlayerIds.clear();
+              receivePickIds.clear();
+            }
+            partnerId = partner.id;
+            receivePlayerIds.add(target.playerId);
+            evaluation = stampBanner = null;
+            target = null;
+          }
+        }
         if (!partnerId && others.length) partnerId = others[0].id;
         render();
       });

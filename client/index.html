@@ -6,7 +6,13 @@
   <title>COURT BOSS // 燃篮主帅 — LNSY 3D 校园篮球教练模式</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23ef4a2a' stroke='%230d1430' stroke-width='6'/%3E%3Cpath d='M4 32h56M32 4v56M14 12c10 12 10 28 0 40M50 12c-10 12-10 28 0 40' fill='none' stroke='%230d1430' stroke-width='4.5'/%3E%3C/svg%3E" />
 
-  <link rel="preload" as="image" type="image/webp" href="/assets/coach-hero.webp" fetchpriority="high" />
+  <script>
+    if (!location.hash || location.hash === '#lobby') {
+      const hero = new Image();
+      hero.fetchPriority = 'high';
+      hero.src = '/assets/coach-hero.webp';
+    }
+  </script>
   <!-- Typography: Smiley Sans (Display) + Barlow Condensed (Tabular Nums) + ZCOOL QingKe HuangYou + Noto Sans SC -->
   <link rel="preload" href="https://cdn.jsdelivr.net/npm/font-smiley-sans@1.0.0/SmileySans-Oblique.otf.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -34,6 +40,7 @@
 
     <nav class="topnav" aria-label="主教练模式导航">
       <button class="nav-btn active" data-view="lobby">主帅大厅<span class="nav-en">LOBBY</span></button>
+      <button class="nav-btn" data-view="classic">经典对战<span class="nav-en">CLASSIC</span></button>
       <button class="nav-btn" data-view="tactics">战术布阵<span class="nav-en">TACTICS</span></button>
       <button class="nav-btn" data-view="cards">王牌卡库<span class="nav-en">CARDS</span></button>
       <button class="nav-btn" data-view="trade">交易市场<span class="nav-en">TRADE</span></button>
@@ -54,6 +61,7 @@
 
   <main class="app-shell" id="app-shell">
     <section id="view-lobby" class="view-panel active" data-view="lobby"></section>
+    <section id="view-classic" class="view-panel view-panel--wide" data-view="classic"></section>
     <section id="view-prematch" class="view-panel view-panel--wide" data-view="prematch"></section>
     <section id="view-live" class="view-panel view-panel--live" data-view="live"></section>
     <section id="view-tactics" class="view-panel" data-view="tactics"></section>
@@ -66,6 +74,7 @@
   <!-- Global Modal 1: 3D Card Inspect & Flip (Z-Parallax + Foil Sheen + 5-Axis Radar) -->
   <div id="inspect-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="3D 球星卡牌检视">
     <div class="inspect-modal-layout">
+      <div id="inspect-model" hidden></div>
       <div id="inspect-stage" class="card-3d-stage">
         <div id="inspect-inner" class="card-3d-inner">
           <div id="inspect-front" class="card-3d-face front"></div>
@@ -79,18 +88,19 @@
           <button id="inspect-close-btn" class="btn-paper" style="padding:5px 11px;font-size:14px;">✕ 关闭</button>
         </div>
         <div id="inspect-meta-badges" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"></div>
-        <div id="inspect-art-toggle" role="group" aria-label="选择卡面立绘" hidden>
-          <button data-art-mode="action">大招动作</button>
-          <button data-art-mode="classic">原版立绘</button>
+        <div id="inspect-modes" role="group" aria-label="检视方式">
+          <button data-mode="front">正面卡面</button>
+          <button data-mode="back">球探雷达</button>
+          <button data-mode="model" title="3D 实景模型">3D 模型</button>
         </div>
         <p id="inspect-meta-desc" style="margin:0 0 14px;font-size:14px;color:var(--paper);"></p>
         <div id="inspect-meta-ult"></div>
         <div id="inspect-meta-trait" style="background:var(--ink-card);border-left:5px solid var(--accent);padding:10px 12px;margin-bottom:16px;"></div>
         <div style="display:flex;flex-direction:column;gap:10px;">
-          <button id="inspect-flip-btn" class="btn-racing" style="width:100%;font-size:20px;padding:13px 22px 14px 50px;">翻面查看 5 维球探雷达 ↻</button>
-          <button id="inspect-cutin-btn" class="btn-ink-outline" style="width:100%;">⚡ 预览大招演出</button>
+          <button id="inspect-trade-btn" class="btn-racing" hidden>前往交易市场挖角 →</button>
+          <button id="inspect-cutin-btn" class="btn-ink-outline" style="width:100%;">▶ 预览招牌大招</button>
         </div>
-        <div style="margin-top:12px;font-size:12px;color:var(--ink-muted);">提示：移动鼠标感受 3 层 Z 轴立体视差，点击卡面或按钮可 180° 翻转查看 5 维球探雷达与倾向滑块。</div>
+        <div style="margin-top:12px;font-size:12px;color:var(--ink-muted);">轻点卡面翻看球探雷达，切到 3D 模型可拖动旋转。</div>
       </div>
     </div>
   </div>

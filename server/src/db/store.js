@@ -1,4 +1,4 @@
-import { CBA_RULES, getUltimateForPlayer, getVisualProfileForPlayer } from '../../../shared/basketball-constants.js';
+import { CBA_RULES, SHIYAN_24, getShiyanPlayer, getUltimateForPlayer, getVisualProfileForPlayer } from '../../../shared/basketball-constants.js';
 
 export function fail(message, status = 400, details = {}) {
   throw Object.assign(new Error(message), { status, ...details });
@@ -57,10 +57,22 @@ export function team(db, id) {
 export function enrichPlayer(p) {
   const ult = getUltimateForPlayer(p);
   return {
-    ...p, ultId: ult.id, ultName: ult.nameCn, ultEn: ult.nameEn, ultTrigger: ult.triggerSummary,
+    ...getShiyanPlayer(p.id), ...p, ultId: ult.id, ultName: ult.nameCn, ultEn: ult.nameEn, ultTrigger: ult.triggerSummary,
     ultKind: ult.kind, ultTheme: ult.theme, ultArt: ult.art, ultDesc: ult.desc,
     visualProfileId: getVisualProfileForPlayer(p).id,
   };
+}
+
+export function getCatalog24(db) {
+  const rows = db.prepare(`SELECT p.id, p.team_id AS owner_team_id, t.name_cn AS owner_team_name,
+    t.primary_color AS owner_team_color, COALESCE(t.is_user,0) AS is_user_owned,
+    p.is_starter, p.salary, p.contract_years
+    FROM players p LEFT JOIN teams t ON t.id=p.team_id WHERE p.id IN (${SHIYAN_24.map(() => '?').join(',')})`)
+    .all(...SHIYAN_24.map(p => p.id));
+  const ownership = new Map(rows.map(row => [row.id, decode(row)]));
+  return { players: SHIYAN_24.map(player => ({
+    ...enrichPlayer(player), ...ownership.get(player.id), ultimate: getUltimateForPlayer(player),
+  })) };
 }
 
 export function roster(db, teamId) {

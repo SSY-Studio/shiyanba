@@ -1,10 +1,10 @@
-import { POSITIONS } from '../../../shared/basketball-constants.js';
-import { decode, insert, news, team, transaction } from './store.js';
+import { POSITIONS, getShiyanPlayer } from '../../../shared/basketball-constants.js';
+import { decode, insert, news, roster, team, transaction } from './store.js';
 import { buildPreviousGame } from './seedReport.js';
 import { insertReport } from '../engine/report.js';
 
 const clubs = [
-  ['crimson_flame','赤焰飓风','CRIMSON FLAME','赤焰','FLM','沈阳','林战','LIN ZHAN',
+  ['crimson_flame','实验赤焰飓风','CRIMSON FLAME','赤焰','FLM','沈阳','林战','LIN ZHAN',
     '#c92a2a','#ffd34d','#1b56e0',33,3,'contending',['wing_defense','bench_scoring'],
     'horns_pnr','man_to_man','lnsy_j_east','dusk',91,'心有烈火，终场前绝不熄灭。'],
   ['lingnan_knights','陵南铁骑','LINGNAN KNIGHTS','陵南','LNK','陵南','高远','GAO YUAN',
@@ -30,41 +30,82 @@ const clubs = [
     'horns_pnr','zone_23','lnsy_j_west','day',76,'敢投第一球，敢守最后一攻。'],
 ];
 
-// Starters and reserves are each ordered PG through C.
-const flame = [
-  ['陆 燃','LU RAN',7,94,97,24,36,'prismatic','电光第一步','LIGHTNING FIRST STEP',
-    ['#9b1b22','#e2311f','#1b56e0','#ffd34d'],[91,96,97,86,98]],
-  ['林 澈','LIN CHE',11,91,94,25,31.5,'prismatic','冰血三分箭','ICE-VEIN 3PT ARROW',
-    ['#12327a','#1b56e0','#e2311f','#ffd34d'],[98,85,88,85,90]],
-  ['陈 锋','CHEN FENG',3,88,91,26,22,'gold','战斧滑翔机','TOMAHAWK GLIDER',
-    ['#9e550e','#ef4a2a','#18936a','#ffd34d'],[83,94,81,87,96]],
-  ['周 岳','ZHOU YUE',15,84,86,27,14.5,'gold','铁血篮板王','IRON GLASS CRASHER',
-    ['#0c5240','#18936a','#e2311f','#ffd34d'],[75,86,76,90,88]],
-  ['雷 震','LEI ZHEN',24,89,90,28,24,'gold','禁区禁飞区','NO-FLY ZONE RIM',
-    ['#8a1920','#101a4d','#f3ae2b','#ffd34d'],[68,93,79,97,86]],
-  ['苏默','SU MO',9,79,83,26,6.8,'silver','节奏节拍器','TEMPO MASTER'],
-  ['季衡','JI HENG',21,81,86,23,8.4,'silver','底角冷枪手','CORNER SNIPER'],
-  ['韩硕','HAN SHUO',33,78,80,29,5.6,'silver','侧翼铁闸','WING STOPPER'],
-  ['许阳','XU YANG',5,77,85,21,3.4,'bronze','拼抢永动机','HUSTLE ENGINE'],
-  ['沈拓','SHEN TUO',18,80,82,28,7.8,'silver','高位策应塔','HIGH POST HUB'],
-];
+export const SEEDED_VERSION = '2';
 
-const rivals = [
-  ['江驰/Jiang Chi|易辰/Yi Chen|宋恺/Song Kai|杜威/Du Wei|方牧/Fang Mu|郑朗/Zheng Lang|刘宁/Liu Ning|沙俊/Sha Jun|郭平/Guo Ping|胡岩/Hu Yan',
-    [93,90,88,86,87,82,80,79,77,76],[36,31,24,20,19,10,8,7,6,5]],
-  ['贺洋/He Yang|许骁/Xu Xiao|齐昊/Qi Hao|龙凯/Long Kai|冯奕/Feng Yi|姚迪/Yao Di|王源清/Wang Yuanqing|金飞/Jin Fei|林沛/Lin Pei|童山/Tong Shan',
-    [91,89,87,86,84,81,80,78,77,77],[32,28,22,21,16,9,8,7,6,6]],
-  ['秦烈/Qin Lie|邱振/Qiu Zhen|魏征/Wei Zheng|高鸿/Gao Hong|薛磊/Xue Lei|黄嘉/Huang Jia|冷旭/Leng Xu|岳骏/Yue Jun|傅松/Fu Song|江岚/Jiang Lan',
-    [93,91,89,87,86,82,81,79,78,76],[40,32,28,22,20,11,9,8,7,5]],
-  ['徐星/Xu Xing|柳长风/Liu Changfeng|何野/He Ye|邵鹏/Shao Peng|陆海/Lu Hai|马俊/Ma Jun|张彦/Zhang Yan|陈迅/Chen Xun|白铮/Bai Zheng|莫尧/Mo Yao',
-    [88,87,85,83,82,80,79,78,77,75],[26,24,18,16,14,9,8,7,6,4]],
-  ['武晨/Wu Chen|方逸/Fang Yi|孟铎/Meng Duo|谢昆/Xie Kun|周嵩/Zhou Song|沈丘/Shen Qiu|姜帆/Jiang Fan|鲁刚/Lu Gang|卢远/Lu Yuan|闫冬/Yan Dong',
-    [85,84,83,82,82,79,78,77,75,74],[20,18,16,14,13,9,7,6,5,4]],
-  ['顾炎/Gu Yan|朱灿/Zhu Can|常乐/Chang Le|马超群/Ma Chaoqun|董鸣/Dong Ming|丁烁/Ding Shuo|梁爽/Liang Shuang|沈曦/Shen Xi|苏烨/Su Ye|吴刚/Wu Gang',
-    [90,87,85,84,83,81,80,79,77,75],[31,24,19,18,16,10,9,8,6,5]],
-  ['乔云/Qiao Yun|程航/Cheng Hang|卫嘉/Wei Jia|翟鑫/Zhai Xin|赵坤/Zhao Kun|樊羽/Fan Yu|汤圆/Tang Yuan|萧然/Xiao Ran|杨霖/Yang Lin|潘健/Pan Jian',
-    [85,84,83,81,80,78,77,76,75,73],[19,17,16,13,12,8,7,6,5,3]],
-];
+// Each row is in PG–C order. A star keeps the same identity through every trade.
+function contract(id, salary, age, pot) {
+  const player = getShiyanPlayer(id);
+  return { ...player, salary, age, pot };
+}
+
+function local(nameCn, nameEn, jersey, ovr, salary, age, pot) {
+  return { nameCn, nameEn, jersey, ovr, salary, age, pot };
+}
+
+const squads = {
+  crimson_flame: [
+    contract('s03', 36, 22, 96), contract('s02', 24, 21, 91), contract('s12', 25, 22, 92),
+    contract('s06', 27, 23, 92), contract('s09', 30, 23, 93),
+    local('苏默', 'SU MO', 11, 74, 3.6, 20, 85), local('季衡', 'JI HENG', 21, 76, 4.8, 21, 86),
+    local('韩硕', 'HAN SHUO', 33, 73, 3.2, 20, 83), local('许阳', 'XU YANG', 5, 72, 2.4, 19, 85),
+    local('沈拓', 'SHEN TUO', 18, 75, 4, 21, 84),
+  ],
+  lingnan_knights: [
+    contract('s20', 44, 28, 97), contract('s07', 26, 22, 87),
+    local('宋恺', 'SONG KAI', 12, 88, 24, 22, 95), local('杜威', 'DU WEI', 16, 86, 20, 29, 86),
+    contract('s18', 16, 21, 86), local('郑朗', 'ZHENG LANG', 5, 82, 10, 28, 83),
+    local('刘宁', 'LIU NING', 11, 80, 8, 20, 89), local('沙俊', 'SHA JUN', 22, 79, 7, 27, 81),
+    local('郭平', 'GUO PING', 32, 77, 6, 34, 77), local('胡岩', 'HU YAN', 44, 76, 5, 26, 79),
+  ],
+  bay_thunder: [
+    local('贺洋', 'HE YANG', 1, 91, 21, 25, 95), contract('s14', 26, 23, 93),
+    contract('s15', 22, 22, 92), contract('s21', 41, 28, 96),
+    local('冯奕', 'FENG YI', 25, 84, 9, 24, 89), local('姚迪', 'YAO DI', 4, 81, 9, 31, 81),
+    local('王源清', 'WANG YUANQING', 10, 80, 8, 23, 86), local('金飞', 'JIN FEI', 23, 78, 7, 30, 78),
+    local('林沛', 'LIN PEI', 32, 77, 6, 22, 84), local('童山', 'TONG SHAN', 44, 77, 6, 29, 77),
+  ],
+  iron_dukes: [
+    contract('s16', 33, 22, 95), local('邱振', 'QIU ZHEN', 8, 91, 32, 21, 98),
+    contract('s22', 40, 23, 97), contract('s13', 17, 24, 89),
+    local('薛磊', 'XUE LEI', 25, 86, 20, 27, 88), local('黄嘉', 'HUANG JIA', 4, 82, 11, 34, 82),
+    local('冷旭', 'LENG XU', 10, 81, 9, 26, 84), local('岳骏', 'YUE JUN', 22, 79, 8, 33, 79),
+    local('傅松', 'FU SONG', 32, 78, 7, 25, 82), local('江岚', 'JIANG LAN', 44, 76, 5, 32, 76),
+  ],
+  silver_hunters: [
+    local('徐星', 'XU XING', 1, 88, 26, 27, 90), contract('s10', 20, 22, 87),
+    contract('s11', 23, 23, 88), local('邵鹏', 'SHAO PENG', 16, 83, 16, 23, 89),
+    contract('s23', 13, 21, 86), local('马俊', 'MA JUN', 4, 80, 9, 22, 87),
+    local('张彦', 'ZHANG YAN', 10, 79, 8, 29, 79), local('陈迅', 'CHEN XUN', 22, 78, 7, 21, 86),
+    local('白铮', 'BAI ZHENG', 32, 77, 6, 28, 78), local('莫尧', 'MO YAO', 44, 75, 4, 20, 84),
+  ],
+  north_mammoths: [
+    contract('s08', 22, 21, 86), contract('s19', 14, 22, 87),
+    local('孟铎', 'MENG DUO', 12, 83, 16, 34, 83), contract('s24', 11, 24, 89),
+    local('周嵩', 'ZHOU SONG', 25, 82, 18, 33, 82), local('沈丘', 'SHEN QIU', 4, 79, 9, 25, 83),
+    local('姜帆', 'JIANG FAN', 10, 78, 7, 32, 78), local('鲁刚', 'LU GANG', 22, 77, 6, 24, 82),
+    local('卢远', 'LU YUAN', 32, 75, 5, 31, 75), local('闫冬', 'YAN DONG', 44, 74, 4, 23, 80),
+  ],
+  solar_storm: [
+    contract('s05', 25, 21, 86), local('朱灿', 'ZHU CAN', 8, 87, 28, 30, 87),
+    contract('s04', 21, 23, 88), local('马超群', 'MA CHAOQUN', 16, 84, 18, 29, 84),
+    local('董鸣', 'DONG MING', 25, 83, 16, 21, 91), local('丁烁', 'DING SHUO', 4, 81, 10, 28, 82),
+    local('梁爽', 'LIANG SHUANG', 10, 80, 9, 20, 89), local('沈曦', 'SHEN XI', 22, 79, 8, 27, 81),
+    local('苏烨', 'SU YE', 32, 77, 6, 34, 77), local('吴刚', 'WU GANG', 44, 75, 5, 26, 78),
+  ],
+  qinglan_academy: [
+    local('乔云', 'QIAO YUN', 1, 85, 19, 25, 89), local('程航', 'CHENG HANG', 8, 84, 17, 33, 84),
+    local('卫嘉', 'WEI JIA', 13, 83, 16, 25, 87), contract('s17', 10, 24, 89),
+    contract('s01', 15, 21, 86), local('樊羽', 'FAN YU', 4, 78, 8, 31, 78),
+    local('汤圆', 'TANG YUAN', 10, 77, 7, 23, 83), local('萧然', 'XIAO RAN', 22, 76, 6, 30, 76),
+    local('杨霖', 'YANG LIN', 32, 75, 5, 22, 82), local('潘健', 'PAN JIAN', 44, 73, 3, 29, 73),
+  ],
+};
+
+function playerId(teamId, i, player) {
+  if (player.id) return player.id;
+  if (teamId === 'crimson_flame') return `crimson_flame_b${i - 4}`;
+  return `${teamId ?? 'fa'}_${i + 1}`;
+}
 
 const agents = [
   ['李遥','LI YAO',83,14.5],['温良','WEN LIANG',82,11],['周澜','ZHOU LAN',81,9.2],
@@ -80,26 +121,15 @@ const specialties = [
   ['强力卡位','BOX OUT','抢占内线身位，保护后场篮板并寻找二次进攻。'],
   ['篮下屏障','RIM WALL','占住禁区中轴，干扰近筐终结后发动反击。'],
 ];
-const flameDescriptions = [
-  '第一步甩开领防人，逼出补防后可以自己攻筐，也能把球分到底角。',
-  '借双掩护抢出半步空间，接球直接拔起，末节仍敢迎着封盖出手。',
-  '沿弱侧底线加速起跳，用单手战斧扣篮终结反击。',
-  '出手瞬间卡住对手下盘，连续起跳保护篮板并寻找补篮。',
-  '守住篮筐正面，等突破手起跳再伸展长臂，封死上篮角度。',
-  '急停后观察第二道防线，用变速为队友争取落位时间。',
-  '游走于底角与侧翼之间，接到突分后快速出手。',
-  '贴住对手惯用手，逼迫侧翼持球人往边线移动。',
-  '追抢地板球，二次起跳争夺前场篮板。',
-  '在罚球线接应，转身送出手递手或击地传球。',
-];
 const json = JSON.stringify;
 const tenth = n => Math.round(n * 10) / 10;
 
 function addPlayer(db, club, i, data) {
-  const [name, english, jersey, ovr, pot, age, salary, tier, trait, skill, shards, ratings] = data;
+  const { nameCn, nameEn, jersey, ovr, pot, age, salary, trait, traitEn, bio, art, ratings } = data;
   const [id,,,,,,,,primary,secondary,accent] = clubs[club] ?? [];
   const j = i % 5, pos = POSITIONS[j], starter = id && i < 5;
-  const [sht, fin, ply, def, ath] = ratings ?? [
+  if (data.pos && pos !== data.pos) throw new Error('首发位置不匹配 ' + data.id);
+  const [sht, fin, ply, def, ath] = ratings ? [ratings.sht, ratings.fin, ratings.ply, ratings.def, ratings.ath] : [
     ovr + [2,7,0,-6,-12][j], ovr + [-2,-4,2,4,5][j], ovr + [6,-2,-5,-9,-8][j],
     ovr + [-5,-3,3,4,5][j], ovr + [4,1,4,0,-6][j],
   ].map(n => Math.min(99, n));
@@ -114,14 +144,16 @@ function addPlayer(db, club, i, data) {
   const total = n => Math.round(n*gp);
   const [defaultTrait,defaultEn,description] = specialties[j];
   insert(db,'players',{
-    id: `${id ?? 'fa'}_${i+1}`, team_id: id ?? null, name_cn: name, name_en: english.toUpperCase(),
+    id: playerId(id, i, data), team_id: id ?? null, name_cn: nameCn, name_en: nameEn,
     jersey, pos, is_starter: Number(Boolean(starter)), lineup_slot: id ? i : null, ovr, pot, age,
-    height_cm: [186,193,200,206,212][j] + (club+i)%5-2, weight_kg: [83,90,98,107,115][j]+(club+i)%7-3,
+    height_cm: data.heightCm ?? [186,193,200,206,212][j] + (club+i)%5-2,
+    weight_kg: data.weightKg ?? [83,90,98,107,115][j]+(club+i)%7-3,
     salary, contract_years: 1+(i+club)%4,
-    tier: tier ?? (ovr>=91?'prismatic':ovr>=84?'gold':ovr>=78?'silver':'bronze'),
-    trait: trait ?? defaultTrait, trait_en: skill ?? defaultEn, trait_desc: club===0?flameDescriptions[i]:description,
-    art: club===0 && starter ? `/assets/player-${pos.toLowerCase()}.webp` : null,
-    shards_json: json(shards ?? [primary ?? '#33415f',secondary ?? '#ffd34d',accent ?? '#18936a','#fbf0d9']),
+    tier: (ovr>=91?'prismatic':ovr>=84?'gold':ovr>=78?'silver':'bronze'),
+    trait: trait ?? defaultTrait, trait_en: traitEn ?? defaultEn, trait_desc: bio ?? description,
+    art: art ?? null,
+    shards_json: json([data.kitPalette?.primary ?? primary ?? '#33415f', secondary ?? '#ffd34d',
+      data.kitPalette?.secondary ?? accent ?? '#18936a', '#fbf0d9']),
     ratings_json: json({ sht,fin,ply,def,ath }),
     tendencies_json: json({ driveVsShoot: (fin-sht)*4, passVsIso: (ply-80)*4, gambleVsStay: (ath-def)*3,
       labels: { driveVsShoot: ['外线投射','持球突破'], passVsIso: ['单挑','传球'], gambleVsStay: ['稳守','抢断'] } }),
@@ -150,23 +182,34 @@ function schedule(db) {
   }
 }
 
-// Read the original G48 participants by immutable ID even if they were traded,
-// waived or moved to a different lineup slot after the season began.
-export function previousGame(db) {
-  const read = db.prepare('SELECT * FROM players WHERE id=?');
+// During a repair, recover the original G48 participants even after trades or waivers.
+export function previousGame(db, { repair = false } = {}) {
   function context(club) {
     const id = club[0];
-    const players = Array.from({length:10}, (_, i) => ({
-      ...decode(read.get(`${id}_${i+1}`)), teamId:id, isStarter:i<5,
-    }));
+    let players = roster(db, id).slice(0, 10);
+    if (repair) {
+      const read = db.prepare('SELECT * FROM players WHERE id=?');
+      players = squads[id].map((p, i) => ({
+        ...decode(read.get(playerId(id, i, p))), teamId: id, isStarter: i < 5,
+      }));
+    }
     return { team:{ ...team(db,id), offensePlay:club[15], defenseScheme:club[16], intensity:3, chemistry:club[19] }, players };
   }
   return buildPreviousGame(context(clubs[0]),context(clubs[2]));
 }
 
+export function reseedLeague(db) {
+  transaction(db, () => {
+    db.exec(`DELETE FROM news; DELETE FROM schedule; DELETE FROM matches; DELETE FROM draft_picks;
+      DELETE FROM players; DELETE FROM teams; DELETE FROM league_meta;
+      DELETE FROM sqlite_sequence WHERE name='news';`);
+    seedLeague(db);
+  });
+}
+
 export function seedLeague(db) {
   transaction(db, () => {
-    const metadata = { season:'2026-27',day:'1',max_days:'14',user_team_id:clubs[0][0],seeded_version:'1' };
+    const metadata = { season:'2026-27',day:'1',max_days:'14',user_team_id:clubs[0][0],seeded_version:SEEDED_VERSION };
     for (const [key,value] of Object.entries(metadata)) insert(db,'league_meta',{ key,value });
     clubs.forEach((club,c) => {
       const [id,name_cn,name_en,short_cn,abbr,city_cn,coach_cn,coach_en,primary_color,secondary_color,
@@ -177,31 +220,22 @@ export function seedLeague(db) {
         away_wins,away_losses:24-away_wins,pts_for:4800+wins*16,pts_against:5568-wins*16,streak,
         is_user:Number(c===0),strategy,needs_json:json(needs),offense_play,defense_scheme,intensity:3,
         venue_id,plate_mode,chemistry,motto_cn });
-      if (!c) flame.forEach((data,i) => addPlayer(db,c,i,data));
-      else {
-        const [names,ratings,salaries] = rivals[c-1];
-        names.split('|').forEach((pair,i) => {
-          const ovr = ratings[i];
-          const age = i===0 ? 23+c%5 : 20+(c*3+i*7)%15;
-          addPlayer(db,c,i,[...pair.split('/'),[1,8,12,16,25,4,10,22,32,44][i],
-            ovr,Math.min(98,ovr+Math.max(0,29-age)),age,salaries[i]]);
-        });
-      }
+      squads[id].forEach((data, i) => addPlayer(db, c, i, data));
       for (const year of [2027,2028]) for (const round of [1,2]) {
         insert(db,'draft_picks',{ id:`${id}_${year}_r${round}`,year,round,original_team_id:id,
           owner_team_id:id,protection:'unprotected',label:`${short_cn} ${year} ${round===1?'首':'次'}轮签（无保护）` });
       }
     });
-    agents.forEach(([cn,en,ovr,salary],i) => addPlayer(db,8,i,[cn,en,i+35,ovr,ovr+i%4,23+i,salary]));
+    agents.forEach(([cn,en,ovr,salary],i) => addPlayer(db,8,i,local(cn,en,i+35,ovr,salary,23+i,ovr+i%4)));
     schedule(db);
     insertReport(db,previousGame(db));
     const feed = [
       ['试训','俞舟完成试训，第二阵容有了新选择','俞舟在半场对抗里连续三次找到底角空位，他的报价正好落在 650 万美元特例范围内。',0],
       ['流言','北境开始听取后场报价','猛犸希望用到期合同换来一名年轻控卫，能拉开空间的射手也在考察名单上。',5],
-      ['交易','铁城公爵触及第一土豪线','公爵盯上了能防守的侧翼。总薪资已达 1.82 亿美元，交易里每多接一美元都得先送出去。',3],
-      ['更衣室','雷震和周岳加练双人卡位','海湾末节连续拼下前场篮板。两名内线留在东场，反复演练弱侧补位后的保护篮板。',0],
-      ['赛前','G49 榜首之战，陵南铁骑来访','赤焰只落后陵南一场。林战在白板上圈出两个底角，提醒队员用快速转移破解二三联防。',1],
-      ['战报','G48 赤焰飓风 108 比 101 击退海湾雷霆','陆 燃末节接管进攻，带队守住主楼东场。赤焰拿下三连胜，战绩来到 33 胜 15 负。',0],
+      ['交易','Bellingham 领衔的铁城公爵触及第一土豪线','公爵盯上了能防守的侧翼。总薪资已达 1.82 亿美元，交易里每多接一美元都得先送出去。',3],
+      ['更衣室','马博和杨添淇加练双人卡位','海湾末节连续拼下前场篮板。两名内线留在东场，反复演练弱侧补位后的保护篮板。',0],
+      ['赛前','G49 榜首之战，Messi 率陵南铁骑来访','赤焰只落后陵南一场。林战在白板上圈出两个底角，提醒队员用快速转移破解二三联防。',1],
+      ['战报','G48 实验赤焰飓风 108 比 101 击退海湾雷霆','单曦拿下 30 分 11 助攻，挡住 C. Ronaldo 的末节反扑。赤焰拿下三连胜，战绩来到 33 胜 15 负。',0],
     ];
     for (const [tag,headline,detail,c] of feed) news(db,1,tag,headline,detail,clubs[c][0]);
   });

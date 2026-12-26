@@ -17,7 +17,7 @@ court-boss/
 │   ├── src/
 │   │   ├── index.js                   # Express (port 3001) + WebSocketServer (/ws/match/:matchId) + 生产态托管 client/dist
 │   │   ├── db/{database.js,seed.js}   # SQLite schema & 8 队 80 球员 + 12 自由球员 + 选秀权 + 赛程 + 预置 G48 战报
-│   │   ├── engine/                    # tacticsMath.js, matchEngine.js (15 Hz), ultimates.js, tradeEngine.js, seasonEngine.js
+│   │   ├── engine/                    # tacticsMath.js, matchEngine.js (15 Hz), ultimates.js, classicDraftEngine.js, tradeEngine.js, seasonEngine.js
 │   │   └── routes/                    # REST 路由实现
 │   └── tests/engine.test.js           # 全链路自动化测试 (npm --prefix server test)
 ├── client/                            # Vite 6 + Three.js 0.160.0 + Vanilla ES Modules
@@ -42,6 +42,8 @@ court-boss/
 ```mermaid
 flowchart LR
   DB["SQLite (node:sqlite)\n8 Teams / 80 Players / Matches"] <--> API["Express REST (:3001)\nLeague / Roster / Trade / Scout"]
+  API <--> DRAFT["ClassicDraftEngine / In-memory rooms"]
+  DRAFT -->|"startClassic"| ENG
   DB <--> ENG["MatchEngine (15 Hz)\nCOURT_SIM 28x15m Physics"]
   ENG <-->|"WS /ws/match/:id\n7 Server Events / 9 Coach Cmds"| CLI["Frontend API Client\nclient/src/api/client.js"]
   API <-->|"Vite Proxy /api -> :3001"| CLI
@@ -71,11 +73,41 @@ flowchart LR
 | 交易自由市场 | `POST /api/trade/evaluate` | CBA 合法性校验 + AI GM 评估 + 自动 `counterOffer` |
 | 交易自由市场 | `POST /api/trade/execute` | 原子执行 SQLite 球员/选秀权过户并生成更衣室新闻 |
 | 交易自由市场 | `POST /api/trade/sign-fa` | 入参 `{ playerId, waivePlayerId? }` → 签下自由球员 |
-| 直播与战报 | `POST /api/match/start` | 入参 `{ awayTeamId?, venueId?, plateMode?, speed? }` → `{ matchId, initialSnapshot }` |
+| 球员图鉴 | `GET /api/catalog/24` | 24 人名册与生涯归属 |
+| 直播与战报 | `POST /api/match/start` 或 `POST /api/matches/start` | 入参 `{ awayTeamId?, venueId?, plateMode?, speed? }` → `{ matchId, initialSnapshot }` |
 | 直播与战报 | `GET /api/match/:matchId/report` | 完整赛后广播级分析（`scoreboard, mvp, tugStats, shots, timeline, boxScore`） |
-| 直播与战报 | `GET /api/match/history` | 已完赛历史列表 |
+| 直播与战报 | `GET /api/match/history` | 生涯已完赛历史列表 |
 
-#### v3 球员与外观数据
+#### 经典选秀房间
+
+每个服务实例由 `ClassicDraftEngine` 管理一组内存房间。主队为席位 0（真人），客队为席位 1（AI）。客户端只可提交主队操作，服务端生成房间 ID、猜拳结果、选人顺序和比赛名单。当前没有开放第二个真人席位。
+
+| 方法和路径 | 请求与结果 |
+|---|---|
+| `POST /api/classic/rooms` | 可传 `opponentMode`（仅 `ai`）、`autoPickMode`（默认 `rank`）、`presetOrder`、`venueId` 和 `plateMode`。返回 24 人房间快照 |
+| `GET /api/classic/rooms/:roomId` | 读取最新快照，补算到期的回合 |
+| `POST …/:roomId/rps` | `{ seat: 0, choice }`，可选 `rock`、`paper`、`scissors`。平局递增 `rpsRound`，胜者 `firstPickSeat` 先选 |
+| `POST …/:roomId/config` | 猜拳或选人中更新 `autoPickMode` 或 `presetOrder`。自定义列表允许只列部分球员，不能重复 |
+| `POST …/:roomId/pick` | `{ seat: 0, playerId }`。也可发送 `{ resolveTimeout: true }` 请求结算超时，提前请求返回 409 |
+| `POST …/:roomId/ai-step` | 在 `aiPending` 时请求 AI 选一人。也可在 900 毫秒后读取快照，服务端自动处理 |
+| `POST …/:roomId/quick-draft` | 保留已有结果并按当前顺序交替选完，两队各 10 人，剩 4 人 |
+| `POST …/:roomId/lineup` | `starterIds` 为本队五个不同的 ID，顺序对应场上槽位。可同时提交 `offensePlay`、`defenseScheme`、`intensity`、`venueId`、`plateMode` |
+| `POST …/:roomId/start-match` | 仅在阵容阶段接受一次，返回 `{ matchId, initialSnapshot }`，沿用现有比赛 WebSocket |
+
+除开赛外，各接口都返回房间快照。`phase` 依次为 `rps → draft → lineup → match → final`。`rpsResult` 包含 `round, choice, aiChoice, tie, winnerSeat`。`pool` 只含剩余球员，按 `draftRank` 排序。选中者可通过 `getShiyanPlayer(id)` 查阅。`picks` 记录每次的 `seat, playerId, source, pickedAt`，其中 `source` 为 `human`、`ai`、`timeout` 或快速选人的 `auto`。`seats[]` 含 `seat, side, controller, playerIds, starterIds, benchIds, tactics`。
+
+`serverNow`、`pickDeadlineAt` 和 `pickedAt` 均使用 Unix 毫秒。每轮 8 秒，`currentSeat` 表示当前席位。读取和操作先按原截止时间补算，迟到的选人请求只返回结算后的快照。`rank` 先按自定义顺序，再按默认顺位，`random` 在余下球员中均匀抽取。AI 兼顾总评、位置深度和剩余人数，优先为每个位置选两人。选完后双方默认各位置取最高顺位，缺位置时取总评最高的五人，其余五人为替补。
+
+经典比赛在 `MatchEngine` 中标为 `isClassic: true`，从共享名册创建满体力球员，沿用直播、换人、战术、觉醒和战报逻辑。终场通过 `match:final.report` 返回完整战报和 `ultimates`，也可用现有战报 GET 接口读取。经典比赛不写 SQLite，不进入生涯历史，不受赛季推进或重置影响。每分钟清理闲置满一小时的房间与关联比赛，有直播连接的进行中比赛保留。服务重启会清空房间和经典战报。
+
+#### 生涯名册与外观数据
+
+`SHIYAN_24` 按 `s01` 至 `s24` 排列。SQLite 的 `players.id`、球员图鉴和比赛共用这些 ID，`umxyf53rah6bq` 作为 `s22` 的输入别名。原名册信息保存在 `h, w, hair, glasses, classGroup`。引擎按篮球位置换算 `heightCm` 和 `weightKg`，用于篮板和碰撞。渲染以外观档案为准，马博和信砚杰佩戴眼镜，Bellingham 无眼镜。无袖球衣的 `kitPalette` 含 `primary, secondary, number, shorts, socks, sneakerAccent, pattern, sleeveless`。
+
+`GET /api/catalog/24` 返回 `{ players }`，每人含五维 `ratings`、`bio`、`trait`、`draftRank`、完整 `ultimate` 和下表字段。以数据库实时补充 `ownerTeamId, ownerTeamName, ownerTeamColor, isUserOwned, isStarter, salary, contractYears`。自由球员的三个归属字段为 `null`。
+
+数据库表结构保持不变。启动时若 `league_meta.seeded_version` 缺失或不等于 `'2'`，同一事务内清空旧生涯并重新播种，失败则回滚。版本 2 再次启动保留进度。实验赤焰飓风首发依次为单曦、范潇宁、杜彦霏、杨添淇、马博，替补为五名青训球员。其余 19 名球星在七支对手球队首发，另有 12 名自由球员。
+
 
 `shared/basketball-constants.js` 导出 `ULTIMATE_RULES`、`ULTIMATE_SKILLS`、`PLAYER_VISUAL_PROFILES`。
 `getUltimateForPlayer(player)` 先查显式 `ultId`，再查球员 ID 和位置，缺省使用控卫技能。
@@ -89,7 +121,7 @@ flowchart LR
 | `ultTrigger`、`ultKind`、`ultTheme` | 触发摘要、攻防类型、演出主题 |
 | `ultArt`、`ultDesc`、`visualProfileId` | 技能立绘路径、说明、外观档案 ID |
 
-原有 `art` 保留球员肖像路径或 `null`。数据库表结构和种子数据不变。
+24 人的 `art` 和 `ultArt` 共用 `/assets/cards/s01.webp` 至 `/assets/cards/s24.webp`，其他球员保留位置技能和可空肖像。
 
 ### 2.2 WebSocket 协议 (`ws://<host>/ws/match/:matchId`)
 - **Server → Client (`WS_SERVER_EVENTS`)**：
@@ -98,7 +130,7 @@ flowchart LR
   3. `match:cutin`：王牌必杀/战术切入横幅。
   4. `match:dare_offer`：末节/胶着/暂停时的限时生死豪赌挑战（带燃烧引线）。
   5. `match:shot_event`：出手命中/打铁 + 球网震荡/彩带/压哨 VFX 触发。
-  6. `match:final`：终场哨响 + 持久化后的 `reportId`。
+  6. `match:final`：终场哨响、`reportId` 和完整 `report`。
   7. `WS_SERVER_EVENTS.ULTIMATE`（`match:ultimate`）携带大招双方、触发原因、世界坐标、结果和四段演出参数，随后仍发送兼容事件 `match:cutin`。完整字段见 `shared/protocol.js`。
 - **Client → Server (`WS_CLIENT_COMMANDS`)**：
   `coach:speed` (`0|1|2|4`)、`coach:tactics`、`coach:timeout`、`coach:sub`、`coach:skill`、`coach:dare`、`coach:sim_end`、`coach:plate` (`day|dusk|night`)、`coach:ult_done`。

@@ -133,7 +133,7 @@ export function createTacticsView(root, ctx) {
       const coords = diagram.positions[posKey] || { x: 50, y: 50 };
       const isSel = selectedStarterIdx === idx;
       const dropCls = dropSlotIdx === idx ? 'slot-drop' : '';
-      const art = p.actionArt || p.classicArt;
+      const art = p.actionArt;
       const portrait = art
         ? `<img src="${escapeHtml(art)}" alt="${escapeHtml(p.nameCn)}" />`
         : `<div style="width:100%;height:100%;padding:6px 4px 20px;background:var(--ink-card);">${renderJerseyCrestSVG(p)}</div>`;

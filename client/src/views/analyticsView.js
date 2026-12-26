@@ -1,5 +1,6 @@
 import '../styles/pro-analytics.css';
 import { api } from '../api/client.js';
+import { getShiyanPlayer } from '@shared/basketball-constants.js';
 import { escapeHtml, normalizeAssetUrl } from './coreHelpers.js';
 import {
   normalizeLiveAnalytics, ratingPill, renderEventsHTML, renderGroupedFotMobStatsHTML,
@@ -18,6 +19,7 @@ const columns = [
 
 export function createAnalyticsView(root, ctx) {
   let history = [];
+  let isClassic = false;
   let selectedMatchId;
   let report;
   let data;
@@ -96,14 +98,16 @@ export function createAnalyticsView(root, ctx) {
     }
 
     const sb = report.scoreboard || {};
-    const homeName = sb.homeName || sb.home?.nameCn || report.homeTeamName || '主队';
-    const homeEn = sb.homeEn || sb.home?.nameEn || 'HOME';
-    const awayName = sb.awayName || sb.away?.nameCn || report.awayTeamName || '客队';
-    const awayEn = sb.awayEn || sb.away?.nameEn || 'AWAY';
+    const homeName = isClassic ? '我方' : sb.homeName || sb.home?.nameCn || report.homeTeamName || '主队';
+    const homeEn = isClassic ? 'PLAYER 01' : sb.homeEn || sb.home?.nameEn || 'HOME';
+    const awayName = isClassic ? 'AI 教练' : sb.awayName || sb.away?.nameCn || report.awayTeamName || '客队';
+    const awayEn = isClassic ? 'CHALLENGER' : sb.awayEn || sb.away?.nameEn || 'AWAY';
     const { homePts: homeScore, awayPts: awayScore } = data;
     names = { homeName, awayName };
     const quarters = sb.quarters || report.quarters || [];
     const mvp = report.mvp || {};
+    const star = getShiyanPlayer(mvp.playerId ?? mvp.id);
+    const hero = star?.art || normalizeAssetUrl(mvp.banner || mvp.bannerArt) || '/assets/mvp-banner.webp';
 
     root.innerHTML = `
       <div class="section-header-row">
@@ -124,6 +128,7 @@ export function createAnalyticsView(root, ctx) {
                 </select>`
               : ''
           }
+          ${isClassic ? '<button class="btn-racing" data-rematch>经典对战再来一局</button>' : ''}
           <span class="sticker-tag paper">终场 · FINAL</span>
         </div>
       </div>
@@ -131,7 +136,11 @@ export function createAnalyticsView(root, ctx) {
       <div class="analytics-grid">
         <!-- Manga Leaderboard Hero Panel (MVP Banner) -->
         <div class="manga-leader-hero">
-          <img src="${escapeHtml(normalizeAssetUrl(mvp.banner || mvp.bannerArt) || '/assets/mvp-banner.webp')}" alt="全场最佳 ${escapeHtml(mvp.name || 'MVP')}" />
+          ${star ? `<div class="mvp-spotlight" aria-hidden="true"
+            style="--jersey:${star.kitPalette.primary};--trim:${star.kitPalette.secondary}">
+            <b>#${star.jersey} ${escapeHtml(star.nameEn)}</b>
+          </div>` : ''}
+          <img src="${escapeHtml(hero)}" alt="全场最佳 ${escapeHtml(mvp.name || 'MVP')}" />
           <div class="stat-box">
             <span class="big-pts">${escapeHtml(mvp.pts ?? '—')}</span>
             <span class="pts-lbl">GAME MVP · PTS</span>
@@ -193,6 +202,7 @@ export function createAnalyticsView(root, ctx) {
   }
 
   root.addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-rematch]')) ctx.navigate('classic');
     const control = ev.target.closest('[data-bctab], [data-sort], [data-event-filter], [data-shot-side]');
     if (!control) return;
     const { bctab, sort, eventFilter: filter, shotSide: side } = control.dataset;
@@ -237,6 +247,11 @@ export function createAnalyticsView(root, ctx) {
 
   function mount(preferredMatchId = null) {
     activeTab = 'momentum';
+    isClassic = Boolean(preferredMatchId?.isClassic);
+    if (isClassic) {
+      history = [];
+      return loadReport(preferredMatchId.matchId);
+    }
     let first = true;
     return ctx.watch(['history'], (result) => {
       history = Array.isArray(result) ? result : result?.matches || [];

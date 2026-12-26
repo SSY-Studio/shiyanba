@@ -12,7 +12,7 @@ import {
 } from './helpers.js';
 import { playUltimateCutinPreview } from './ultimateOverlay.js';
 
-export function mountInspectModal(modalEl) {
+export function mountInspectModal(modalEl, ctx) {
   const stageEl = modalEl.querySelector('#inspect-stage');
   const innerEl = modalEl.querySelector('#inspect-inner');
   const frontEl = modalEl.querySelector('#inspect-front');
@@ -22,36 +22,59 @@ export function mountInspectModal(modalEl) {
   const metaDesc = modalEl.querySelector('#inspect-meta-desc');
   const metaTrait = modalEl.querySelector('#inspect-meta-trait');
   const metaUlt = modalEl.querySelector('#inspect-meta-ult');
-  const artToggle = modalEl.querySelector('#inspect-art-toggle');
-  const flipBtn = modalEl.querySelector('#inspect-flip-btn');
-  const cutinBtn = modalEl.querySelector('#inspect-cutin-btn');
-  const closeBtn = modalEl.querySelector('#inspect-close-btn');
+  const modes = modalEl.querySelector('#inspect-modes');
+  const model = modalEl.querySelector('#inspect-model');
+  const trade = modalEl.querySelector('#inspect-trade-btn');
+  let activePlayer;
+  let viewer;
+  let generation = 0;
 
-  let activePlayer = null;
-  let flipped = false;
-
-  const close = () => {
-    modalEl.classList.remove('open');
-    flipped = false;
-    stageEl.classList.remove('is-flipped', 'deal-in');
+  function resetTilt() {
     innerEl.style.setProperty('--rx', '0deg');
     innerEl.style.setProperty('--ry', '0deg');
-  };
+  }
 
-  const setArtMode = (artMode) => {
-    frontEl.innerHTML = renderCardFrontHTML(activePlayer, { includeSheen: true, artMode });
-    artToggle.querySelectorAll('button').forEach((button) => {
-      button.setAttribute('aria-pressed', String(button.dataset.artMode === artMode));
-    });
-  };
+  function releaseModel() {
+    generation++;
+    viewer?.dispose();
+    viewer = null;
+    model.replaceChildren();
+  }
+
+  function close() {
+    releaseModel();
+    activePlayer = null;
+    modalEl.classList.remove('open');
+    stageEl.classList.remove('deal-in');
+  }
+
+  async function selectMode(mode) {
+    releaseModel();
+    resetTilt();
+    stageEl.hidden = mode === 'model';
+    model.hidden = !stageEl.hidden;
+    stageEl.classList.toggle('is-flipped', mode === 'back');
+    for (const btn of modes.children) btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
+    if (model.hidden) return;
+    const token = generation;
+    model.textContent = '正在装配球衣与模型…';
+    try {
+      const { createPlayerCardViewer } = await import('../campus/playerCardViewer3D.js');
+      if (generation !== token) return;
+      const instance = await createPlayerCardViewer(model, activePlayer, () => generation === token);
+      if (generation === token) viewer = instance;
+      else instance?.dispose();
+    } catch (err) {
+      if (generation === token) model.textContent = `模型加载失败 · ${err.message}`;
+    }
+  }
 
   const open = (rawPlayer) => {
     const p = normalizePlayer(rawPlayer);
     activePlayer = p;
-    flipped = false;
-    stageEl.classList.remove('is-flipped', 'deal-in');
-    artToggle.hidden = !p.hasDualArt;
-    setArtMode('action');
+    selectMode('front');
+    trade.hidden = p.isUserOwned || !p.ownerTeamId;
+    frontEl.innerHTML = renderCardFrontHTML(p, { includeSheen: true });
     backEl.innerHTML = renderCardBackHTML(p);
     metaTitle.textContent = `#${p.num} ${p.nameCn} (${p.pos})`;
     metaBadges.innerHTML = `
@@ -70,14 +93,13 @@ export function mountInspectModal(modalEl) {
       <strong class="display" style="color:var(--accent);font-size:17px;">★ 被动特性 · ${escapeHtml(p.trait)}</strong>
       <div style="margin-top:4px;font-size:13px;color:var(--ink-muted);">${escapeHtml(p.traitDesc)}</div>
     `;
-    flipBtn.textContent = '翻面查看 5 维球探雷达 ↻';
     modalEl.classList.add('open');
     modalEl.scrollTop = 0;
     requestAnimationFrame(() => stageEl.classList.add('deal-in'));
   };
 
   stageEl.addEventListener('pointermove', (e) => {
-    if (flipped || e.pointerType === 'touch') return;
+    if (stageEl.classList.contains('is-flipped') || e.pointerType === 'touch') return;
     const r = stageEl.getBoundingClientRect();
     const nx = (e.clientX - r.left) / r.width - 0.5;
     const ny = (e.clientY - r.top) / r.height - 0.5;
@@ -85,126 +107,77 @@ export function mountInspectModal(modalEl) {
     innerEl.style.setProperty('--rx', `${(-ny * 18).toFixed(1)}deg`);
   });
 
-  stageEl.addEventListener('pointerleave', () => {
-    if (flipped) return;
-    innerEl.style.setProperty('--rx', '0deg');
-    innerEl.style.setProperty('--ry', '0deg');
-  });
-
-  const toggleFlip = () => {
-    flipped = !flipped;
-    innerEl.style.setProperty('--rx', '0deg');
-    innerEl.style.setProperty('--ry', '0deg');
-    stageEl.classList.toggle('is-flipped', flipped);
-    flipBtn.textContent = flipped ? '翻回正面闪卡 ↺' : '翻面查看 5 维球探雷达 ↻';
+  stageEl.addEventListener('pointerleave', resetTilt);
+  stageEl.onclick = () => selectMode(stageEl.classList.contains('is-flipped') ? 'front' : 'back');
+  modes.onclick = (event) => {
+    const mode = event.target.closest('button')?.dataset.mode;
+    if (mode) selectMode(mode);
   };
-
-  flipBtn.addEventListener('click', toggleFlip);
-  stageEl.addEventListener('click', toggleFlip);
-  closeBtn.addEventListener('click', close);
-  modalEl.addEventListener('click', (e) => {
-    if (e.target === modalEl) close();
-  });
-
-  artToggle.addEventListener('click', (e) => {
-    const button = e.target.closest('[data-art-mode]');
-    if (!button || !activePlayer?.hasDualArt) return;
-    if (flipped) toggleFlip();
-    setArtMode(button.dataset.artMode);
-  });
-
-  cutinBtn.addEventListener('click', () => {
-    if (activePlayer) playUltimateCutinPreview(activePlayer);
-  });
+  trade.onclick = () => {
+    const target = { teamId: activePlayer.ownerTeamId, playerId: activePlayer.id };
+    close();
+    ctx.navigate('trade', target);
+  };
+  modalEl.querySelector('#inspect-close-btn').onclick = close;
+  modalEl.onclick = (event) => { if (event.target === modalEl) close(); };
+  modalEl.querySelector('#inspect-cutin-btn').onclick = () => playUltimateCutinPreview(activePlayer);
 
   return { open, close };
 }
 
 export function createCardsView(root, ctx) {
-  let filter = 'all';
-  let starters = [];
-  let bench = [];
-
+  let filter;
+  let groups;
   function render() {
-    const list =
-      filter === 'starters'
-        ? starters
-        : filter === 'bench'
-        ? bench
-        : [...starters, ...bench];
-
     root.innerHTML = `
       <div class="section-header-row cards-header">
-        <div>
-          <h1 class="extruded-wordmark section-heading">ROSTER CARDS // 王牌球员卡库</h1>
-        </div>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-          <div class="para-tabs">
-            <button class="para-tab ${filter === 'all' ? 'active' : ''}" data-card-filter="all">全部球员 (${starters.length + bench.length})</button>
-            <button class="para-tab ${filter === 'starters' ? 'active' : ''}" data-card-filter="starters">王牌首发 (${starters.length})</button>
-            <button class="para-tab ${filter === 'bench' ? 'active' : ''}" data-card-filter="bench">轮换替补 (${bench.length})</button>
-          </div>
-          <span class="sticker-tag">点击任意卡牌进入 3D 视差检视与 5 维球探雷达 ↻</span>
-        </div>
+        <h1 class="extruded-wordmark section-heading">王牌卡库 // PLAYER CARDS</h1>
+        <div class="para-tabs">${Object.entries(groups).map(([key, [label, list]]) =>
+          `<button class="para-tab ${filter === key ? 'active' : ''}" data-card-filter="${key}"
+            aria-pressed="${filter === key}">${label} (${list.length})</button>`).join('')}</div>
       </div>
-
-      <div id="cards-wall" class="cards-wall">
-        ${list
-          .map(
-            (p) => `
-            <div class="card-shell" data-player-id="${escapeHtml(p.id)}" role="button" tabindex="0" aria-label="检视 ${escapeHtml(p.nameCn)} 卡牌">
-              ${renderCardFrontHTML(p, { artMode: 'action' })}
-            </div>`
-          )
-          .join('')}
-      </div>
-
-      <div class="ink-dock" style="margin-top:22px;padding:14px 18px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-          <strong class="display" style="font-size:19px;color:var(--accent);">卡牌工艺 · MATTE PRINT RESTRAINT</strong>
-          <span style="font-size:13.5px;color:var(--ink-muted);">首发换上球衣动作立绘。点击卡牌切换原画、翻看球探雷达，或预览球员的招牌大招。</span>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <span class="num" style="background:linear-gradient(90deg,#b98118,#fff0b8,#ff9fb4,#86cdfa);color:var(--ink);padding:4px 10px;font-size:12px;border:2px solid var(--ink);">90+ PRISMATIC</span>
-          <span class="num" style="background:linear-gradient(90deg,#8a5a12,#ffe7a0,#d29a2c);color:var(--ink);padding:4px 10px;font-size:12px;border:2px solid var(--ink);">80+ GOLD</span>
-          <span class="num" style="background:linear-gradient(90deg,#6f7b90,#f2f5fa,#98a3b6);color:var(--ink);padding:4px 10px;font-size:12px;border:2px solid var(--ink);">72+ SILVER</span>
-        </div>
-      </div>
-    `;
-
-    root.querySelectorAll('[data-card-filter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        filter = btn.dataset.cardFilter;
-        render();
-      });
-    });
-
-    root.querySelectorAll('.card-shell').forEach((el) => {
-      const open = () => {
-        const p = [...starters, ...bench].find((x) => String(x.id) === String(el.dataset.playerId));
-        if (p) ctx.inspectPlayer(p);
-      };
-      el.addEventListener('click', open);
-      el.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          open();
-        }
-      });
-    });
+      <div id="cards-wall" class="cards-wall">${groups[filter][1].map((p, index) =>
+        `<div class="card-shell" data-index="${index}" data-player-id="${escapeHtml(p.id)}" role="button"
+          tabindex="0" aria-label="检视 ${escapeHtml(p.nameCn)}">${renderCardFrontHTML(p)}</div>`).join('')}</div>`;
   }
 
-  async function mount() {
-    try {
-      await ctx.watch(['roster'], (data) => {
-        starters = (data.starters || []).map(normalizePlayer);
-        bench = (data.bench || []).map(normalizePlayer);
-        render();
-      });
-    } catch (err) {
-      root.innerHTML = `<div class="ink-dock comic-status-card"><h2 class="display" style="color:var(--accent);">加载卡库失败</h2><p>${escapeHtml(err.message)}</p></div>`;
+  root.onclick = (event) => {
+    const tab = event.target.closest('[data-card-filter]');
+    if (tab) {
+      filter = tab.dataset.cardFilter;
+      render();
+      root.querySelector(`[data-card-filter="${filter}"]`).focus({ preventScroll: true });
     }
+    const card = event.target.closest('.card-shell');
+    if (card) ctx.inspectPlayer(groups[filter][1][card.dataset.index]);
+  };
+  root.onkeydown = (event) => {
+    if (event.target.matches('.card-shell') && ['Enter', ' '].includes(event.key)) {
+      event.preventDefault();
+      event.target.click();
+    }
+  };
+
+  function mount() {
+    filter = 'all';
+    return ctx.watch(['catalog', 'roster'], ({ players }, roster) => {
+      const catalog = new Map(players.map((p) => [p.id, p]));
+      const own = ['starters', 'bench'].flatMap((key) => roster[key].map((player) =>
+        normalizePlayer({ ...catalog.get(player.id), ...player,
+          isStarter: key === 'starters', isUserOwned: true, team: roster.team })));
+      const rosterById = new Map(own.map((p) => [p.id, p]));
+      const all = players.map((p) => rosterById.get(p.id) || normalizePlayer(p));
+      groups = {
+        all: ['全部 24 人图鉴', all],
+        own: ['我的生涯阵容', own],
+        class: ['2401班', all.filter((p) => p.cardGroup === '2401班')],
+        others: ['其他球星', all.filter((p) => p.cardGroup !== '2401班')],
+      };
+      render();
+    }).catch((err) => {
+      root.innerHTML = `<div class="ink-dock comic-status-card">加载卡库失败 · ${escapeHtml(err.message)}</div>`;
+    });
   }
 
-  return { mount, unmount() {} };
+  return { mount };
 }

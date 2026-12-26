@@ -1,8 +1,33 @@
 import '../styles/match-hud.css';
-import { getUltimateForPlayer } from '@shared/basketball-constants.js';
+import { getShiyanPlayer, getUltimateForPlayer } from '@shared/basketball-constants.js';
 import { escapeHtml as esc, formatClock } from './coreHelpers.js';
 
 export const ULT_EYE_ANCHORS = Object.freeze({
+  // Eye centers in the uncropped Flow artwork, as percentages of width and height.
+  '/assets/cards/s01.webp': [57, 27],
+  '/assets/cards/s02.webp': [74, 26],
+  '/assets/cards/s03.webp': [55, 30],
+  '/assets/cards/s04.webp': [37, 23],
+  '/assets/cards/s05.webp': [47, 20],
+  '/assets/cards/s06.webp': [59, 24],
+  '/assets/cards/s07.webp': [52, 16],
+  '/assets/cards/s08.webp': [51, 24],
+  '/assets/cards/s09.webp': [54, 32],
+  '/assets/cards/s10.webp': [41, 34],
+  '/assets/cards/s11.webp': [59, 22],
+  '/assets/cards/s12.webp': [41, 22],
+  '/assets/cards/s13.webp': [50, 29],
+  '/assets/cards/s14.webp': [58, 30],
+  '/assets/cards/s15.webp': [62, 25],
+  '/assets/cards/s16.webp': [53, 27],
+  '/assets/cards/s17.webp': [50, 29],
+  '/assets/cards/s18.webp': [45, 29],
+  '/assets/cards/s19.webp': [45, 17],
+  '/assets/cards/s20.webp': [45, 21],
+  '/assets/cards/s21.webp': [47, 22],
+  '/assets/cards/s22.webp': [51, 18],
+  '/assets/cards/s23.webp': [46, 28],
+  '/assets/cards/s24.webp': [32, 20],
   '/assets/ult/ult-pg.webp': [42, 23],
   '/assets/ult/ult-sg.webp': [55, 31],
   '/assets/ult/ult-sf.webp': [46, 27],
@@ -202,6 +227,8 @@ export function createUltimateOverlay(mountContainer) {
   }
 
   function start(ev, options = {}) {
+    const signature = getShiyanPlayer(ev.playerId ?? ev.id);
+    if (signature) ev = { ...ev, art: signature.art };
     clear();
     event = ev;
     callbacks = options;
@@ -252,7 +279,7 @@ export function playUltimateCutinPreview(playerOrEvent) {
   const ult = getUltimateForPlayer(p);
   const ev = {
     ...p,
-    art: p.ultArt || p.actionArt || (p.skillName && p.art) || ult.art,
+    art: getShiyanPlayer(p.playerId ?? p.id)?.art || p.ultArt || p.actionArt || (p.skillName && p.art) || ult.art,
     eyeAnchor: p.eyeAnchor || ult.eyeAnchor,
     palette: p.palette || p.ultPalette || ult.palette,
     jerseyNum: p.jerseyNum ?? p.num ?? p.jersey,

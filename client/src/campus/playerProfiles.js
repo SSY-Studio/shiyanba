@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import {
+  SHIYAN_24, PLAYER_VISUAL_PROFILES as faces, canonicalPlayerId, getVisualProfileForPlayer,
+} from '@shared/basketball-constants.js';
 
 const V = THREE.Vector3;
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
@@ -7,158 +10,39 @@ const INK = '#0d1430',
   PAPER = '#fbf0d9',
   GOLD = '#ffd34d',
   EY = 1.611;
-const tones = [
-  ['#ffdab2', '#f2ae82', '#ce794d'],
-  ['#f6ba89', '#db8e62', '#ae553a'],
-  ['#db9468', '#bb664b', '#924333'],
-  ['#b77151', '#914733', '#6d3431'],
-];
-const clubs = [
-  ['crimson_flame', 'FLAME', '#c92a2a', GOLD],
-  ['lingnan_knights', 'KNIGHTS', '#1b56e0', GOLD],
-  ['bay_thunder', 'THUNDER', '#18936a', GOLD],
-  ['iron_dukes', 'DUKES', '#6b3fa0', '#f3ae2b'],
-];
-const glasses = {
-  half: ['half', 0.028, 0.016, 0.0036, '#20243a'],
-  rect: ['rect', 0.0275, 0.0165, 0.004, '#15182a'],
-  round: ['round', 0.0235, 0.021, 0.0028, '#6b6470'],
-  silver: ['rect', 0.0268, 0.0155, 0.003, '#8a8f9f'],
-};
-const peaks = [
-  [],
-  [
-    [-1.5, 0.8, 0.03, -0.018, 0],
-    [1.5, 0.95, 0.034, 0.024, 0],
-    [0.4, 1.25, 0.036, 0.028, 0.01],
-  ],
-  [
-    [-1.5, 0.55, 0.05, -0.02, 0],
-    [1.5, 0.5, 0.052, 0.02, 0],
-    [-1.7, 1, 0.046, -0.03, 0],
-    [1.4, 1.05, 0.048, 0.03, 0],
-    [0.2, 1.2, 0.042, 0.02, 0.02],
-    [2.7, 0.6, 0.045, 0.02, 0],
-    [-2.6, 0.8, 0.04, -0.02, 0],
-  ],
-  [
-    [-0.46, 1.1, 0.075, 0.046, 0.035],
-    [0.24, 1.28, 0.082, 0.032, 0.026],
-    [0.88, 0.84, 0.065, 0.04, 0.021],
-    [2.7, 1, 0.054, 0.02, 0.014],
-    [-1.4, 0.8, 0.045, 0.018, 0.008],
-  ],
-];
-// Fringes and crown profiles in mm, sampled left to right in bind space.
-const cuts = [
-  [[652, 665, 671, 672, 675, 679, 682, 676, 655], [12, 22, 44, 56, 50, 37, 30, 20, 12], 592, 1.4, 24],
-  [[618, 632, 650, 672, 688, 668, 648, 630, 616], [28, 36, 40, 38, 31, 40, 41, 36, 28], 588, 1.3, 18, 0.02],
-  [[612, 625, 634, 624, 640, 628, 637, 624, 610], [34, 44, 52, 56, 54, 57, 54, 46, 36], 582, 2.1, 19, null, 1],
-  [[660, 675, 682, 683, 683, 683, 682, 675, 660], [7, 12, 21, 27, 25, 25, 21, 12, 7], 600, 1.3, 34],
-  [[660, 676, 684, 681, 687, 682, 686, 676, 660], [14, 23, 37, 43, 38, 43, 39, 25, 14], 603, 1.8, 26, null, 1],
-  [[606, 626, 648, 672, 678, 656, 640, 622, 604], [34, 40, 40, 34, 30, 36, 40, 38, 32], 572, 2, 17, 0.05],
-  [[645, 655, 660, 664, 668, 674, 680, 675, 655], [17, 24, 31, 36, 35, 33, 30, 23, 15], 600, 1.1, 24],
-  [[632, 644, 655, 660, 657, 661, 657, 646, 630], [26, 32, 34, 32, 31, 32, 34, 32, 26], 600, 0.5, 24, -0.1],
-  [[652, 665, 676, 672, 680, 673, 680, 667, 652], [9, 13, 18, 20, 20, 20, 18, 13, 9], 598, 0.75, 30],
-  [[645, 654, 665, 657, 669, 660, 668, 655, 645], [20, 31, 40, 40, 36, 41, 40, 31, 20], 600, 1.9, 22, null, 1],
-  [[610, 622, 630, 640, 650, 642, 634, 624, 610], [26, 33, 37, 38, 37, 38, 37, 33, 26], 588, 1, 21],
-  [[655, 668, 676, 679, 680, 680, 678, 670, 655], [10, 16, 31, 38, 35, 38, 37, 22, 12], 600, 0.8, 26],
-];
-const positions = ['PG', 'SG', 'SF', 'PF', 'C'];
-const styles = ['dribbler', 'playmaker', 'slasher', 'power', 'rim'];
-export const PLAYER_VISUAL_PROFILES = {};
-const byVisualId = new Map();
+const styles = { PG: 'dribbler', SG: 'playmaker', SF: 'slasher', PF: 'power', C: 'rim' };
 
-function player(n, name, jerseyNum, w, j, l, ear, frames, cut, pk, c, tone, bodyW, headband, sleeve, wristband, shoe) {
-  const team = n <= 10 ? 0 : n <= 15 ? 1 : n <= 20 ? 2 : 3;
-  const [club, wordmark, teamColor, trim] = clubs[team];
-  const i = n - 1 - [0, 10, 15, 20][team],
-    role = i % 5;
-  const id = club + '_' + (i + 1),
-    visualProfileId = 'v' + String(n).padStart(2, '0');
-  const [F, T, S, sp, count, part, cu = 0] = cuts[cut];
-  const [skin, skinSh, skinDeep] = tones[tone];
-  const colors = [teamColor, PAPER, INK, trim, '#e4512b', '#2855ad', '#20947a'];
-  const [base, accent, collar, lace] = Array.from(shoe, (k) => colors[k]);
-  const profile = {
-    id,
-    visualProfileId,
-    name,
-    jerseyNum,
-    teamColor,
-    wordmark,
-    trim,
-    w,
-    j,
-    l,
-    ear: ear / 1000,
-    seed: n * 31 + 5,
-    g: glasses[frames],
-    skin,
-    skinSh,
-    skinDeep,
-    bodyW,
-    style: styles[role],
-    pos: positions[role],
-    heightCm: [186, 193, 200, 206, 212][role] + ((team + i) % 5) - 2,
-    weightKg: [83, 90, 98, 107, 115][role] + ((team + i) % 7) - 3,
-    h: {
-      F: F.map((mm) => 1 + mm / 1000),
-      T: T.map((mm) => mm / 1000),
-      S: 1 + S / 1000,
-      sp,
-      cu,
-      n: count,
-      part: part == null ? null : [part],
-      pk: peaks[pk],
-      c,
-    },
-    headband,
-    sleeve,
-    wristband,
-    sneaker: { base, sole: PAPER, accent, collar, lace },
+function profile(p) {
+  const face = faces[p.id];
+  const kit = p.kitPalette;
+  return {
+    ...face, id: p.id, visualProfileId: face.id, name: p.nameCn, jerseyNum: p.jersey,
+    pos: p.pos, style: styles[p.pos], weightKg: p.weightKg, heightCm: p.h,
+    g: face.glasses, h: face.hair, skinSh: face.skinShadow,
+    skinDeep: p.id === 's22' ? '#69392d' : '#ad6145',
+    headband: p.id === 's19' ? '#6e2438' : face.accessories.headband,
+    sleeve: face.tattoo ? 'R' : 'none', wristband: p.id === 's23' ? 'both' : 'none',
+    kit, teamColor: kit.primary, wordmark: p.nameEn, trim: kit.secondary,
   };
-  PLAYER_VISUAL_PROFILES[id] = profile;
-  byVisualId.set(visualProfileId, profile);
 }
 
-// Identity, facial proportions, frames, haircut, complexion, build and gear.
-player(1, '陆燃', 7, 1.03, 1.09, 1, 0, null, 0, 3, 'k', 1, 0.96, 'gold', 'L', 'R', '0321');
-player(2, '林澈', 11, 0.97, 0.93, 1.03, 0, 'rect', 1, 1, 'k', 0, 0.93, false, 'R', 'none', '1523');
-player(3, '陈锋', 3, 0.96, 0.92, 1.05, 3, null, 2, 2, 'b', 2, 1.02, false, 'none', 'both', '2413');
-player(4, '周岳', 15, 1.06, 1.06, 0.97, 0, null, 4, 0, 'k', 2, 1.11, 'paper', 'both', 'none', '1032');
-player(5, '雷震', 24, 1.14, 1.17, 0.98, 0, null, 8, 0, 'k', 3, 1.14, 'ink', 'none', 'L', '2301');
-player(6, '苏默', 9, 0.97, 0.94, 1.04, 0, 'round', 5, 1, 'b', 0, 0.94, false, 'none', 'R', '1352');
-player(7, '季衡', 21, 0.99, 0.97, 1.02, 5, null, 7, 0, 'b', 1, 0.98, 'team', 'L', 'none', '3210');
-player(8, '韩硕', 33, 1.05, 1, 1.03, 3, null, 9, 1, 'k', 2, 1.05, false, 'both', 'L', '2103');
-player(9, '许阳', 5, 0.97, 0.96, 1.03, 7, null, 6, 2, 'b', 1, 1.04, false, 'R', 'L', '0132');
-player(10, '沈拓', 18, 1.08, 1.12, 1, 1, 'half', 3, 0, 'k', 2, 1.12, false, 'L', 'both', '1320');
-player(11, '江驰', 1, 0.94, 0.93, 1.06, 2, 'half', 5, 2, 'b', 0, 0.95, false, 'both', 'R', '3021');
-player(12, '易辰', 8, 0.96, 0.92, 1.03, 0, 'silver', 10, 1, 'k', 1, 0.97, false, 'L', 'none', '1240');
-player(13, '宋恺', 12, 1.02, 1.03, 1, 3, null, 0, 1, 'b', 2, 1.01, 'paper', 'none', 'both', '0213');
-player(14, '杜威', 16, 1.07, 1.1, 0.98, 1, null, 9, 2, 'k', 3, 1.1, false, 'R', 'none', '2031');
-player(15, '方牧', 25, 1.12, 1.14, 1, 4, null, 3, 0, 'b', 1, 1.13, 'team', 'L', 'R', '1302');
-player(16, '贺洋', 1, 0.99, 0.98, 1.02, 3, null, 6, 3, 'b', 2, 0.98, 'ink', 'R', 'L', '2301');
-player(17, '许骁', 8, 1.04, 1.03, 1, 0, null, 2, 1, 'k', 1, 0.96, false, 'both', 'none', '1032');
-player(18, '齐昊', 12, 0.98, 0.94, 1.04, 1, 'rect', 7, 0, 'b', 0, 1, false, 'none', 'R', '4120');
-player(19, '龙凯', 16, 1.09, 1.14, 0.98, 5, null, 11, 1, 'k', 2, 1.09, 'gold', 'L', 'both', '0213');
-player(20, '冯奕', 25, 1.11, 1.09, 0.99, 1, null, 4, 2, 'b', 3, 1.13, false, 'none', 'both', '2130');
-player(21, '秦烈', 1, 1.01, 1.06, 1, 2, null, 4, 3, 'k', 2, 1, 'team', 'both', 'L', '3120');
-player(22, '邱振', 8, 0.97, 0.92, 1.02, 4, 'round', 1, 0, 'b', 0, 0.97, false, 'none', 'L', '1320');
-player(23, '魏征', 12, 1.04, 1.02, 1.03, 2, null, 8, 1, 'k', 1, 1.06, 'paper', 'R', 'both', '2031');
-player(24, '高鸿', 16, 1.12, 1.16, 0.98, 1, null, 3, 1, 'b', 3, 1.12, false, 'both', 'R', '0312');
+export const PLAYER_VISUAL_PROFILES = Object.fromEntries(SHIYAN_24.map((p) => [p.id, profile(p)]));
+// Academy players borrow the face seed only. Their kit always comes from their team.
+const academy = new Map(SHIYAN_24.map(({ id }) => {
+  const f = PLAYER_VISUAL_PROFILES[id];
+  return [id, { ...f, kit: null, teamColor: '#1b56e0', trim: PAPER, wordmark: 'ACADEMY',
+    headband: null, sleeve: 'none', wristband: 'none', tattoo: null, beard: false, hairColor: null }];
+}));
 
 export function getPlayerVisualProfile(p = {}) {
-  const id = String(p.id ?? p.playerId ?? p);
-  const exact = byVisualId.get(p.visualProfileId) || byVisualId.get(id);
-  if (exact || Object.hasOwn(PLAYER_VISUAL_PROFILES, id)) return exact || PLAYER_VISUAL_PROFILES[id];
-  let hash = 7;
-  for (const ch of id) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
-  return byVisualId.get('v' + String((hash % 24) + 1).padStart(2, '0'));
+  const id = canonicalPlayerId(p.id ?? p.playerId ?? p);
+  if (Object.hasOwn(PLAYER_VISUAL_PROFILES, id)) return PLAYER_VISUAL_PROFILES[id];
+  const face = getVisualProfileForPlayer(p);
+  return /^v\d{2}$/.test(id) ? PLAYER_VISUAL_PROFILES[face.playerId] : academy.get(face.playerId);
 }
 
 export function tallScale(heightCm, pos) {
-  return clamp(Number(heightCm) || { PG: 186, SG: 193, SF: 200, PF: 206, C: 212 }[pos] || 200, 160, 235) / 171;
+  return clamp(Number(heightCm) || { PG: 186, SG: 193, SF: 200, PF: 206, C: 212 }[pos] || 190, 160, 235) / 171;
 }
 
 /* —— 画脸 —— */
@@ -376,6 +260,15 @@ function draw(f, lv) {
       ],
       far ? DEEP : INK
     );
+  }
+  // Repaint at each mip level, keeping the lip opening and jaw silhouette crisp.
+  if (f.beard) {
+    const beard = (points, color) => poly(points.map(([x, y]) => [x * jw, low(y)]), color);
+    beard([[-0.074, 1.603], [-0.053, 1.562], [-0.023, 1.548], [0, 1.557],
+      [0.024, 1.548], [0.051, 1.562], [0.075, 1.603], [0.068, 1.535],
+      [0.032, 1.497], [0, 1.49], [-0.036, 1.498], [-0.068, 1.536]], '#522f2c');
+    beard([[-0.018, 1.537], [0, 1.545], [0.019, 1.539], [0, 1.529]], SH);
+    if (!far) beard([[0.027, 1.538], [0.056, 1.555], [0.037, 1.523], [0, 1.504]], '#864534');
   }
   // 嘴：一道收尖的短线，不带表情
   {
@@ -748,7 +641,7 @@ export function buildHairTexture(profile, id) {
   c.height = 128;
   const x = c.getContext('2d'),
     br = H.c === 'b';
-  x.fillStyle = br ? '#2a1a26' : INK;
+  x.fillStyle = profile.hairColor || (br ? '#2a1a26' : INK);
   x.fillRect(0, 0, 512, 128);
   let s = id.length * 977 + id.charCodeAt(id.length - 1) * 131;
   const r = () => (s = (s * 16807 + 7) % 2147483647) / 2147483647;
@@ -1048,8 +941,8 @@ function limbs(body, side, wrist) {
     v = new V(),
     q = new V();
   const u = new Float32Array(p.count).fill(-1),
-    lo = wrist ? 0.84 : 0.26,
-    hi = wrist ? 0.96 : 0.935;
+    lo = wrist ? 0.84 : 0.59,
+    hi = wrist ? 0.96 : 0.83;
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
     if (Math.abs(v.x) < 0.215 || v.y < 0.91 || v.y > 1.39 || (side !== 'both' && (v.x > 0 ? 'L' : 'R') !== side))
@@ -1068,7 +961,7 @@ function limbs(body, side, wrist) {
   for (const i of new Set(shell.index.array)) {
     const t = clamp(u[i], lo, hi),
       axis = t < 0.5 ? upper : lower;
-    v.fromBufferAttribute(p, i).addScaledVector(q.fromBufferAttribute(n, i), wrist ? 0.011 : 0.005);
+    v.fromBufferAttribute(p, i).addScaledVector(q.fromBufferAttribute(n, i), wrist ? 0.011 : 0.0015);
     q.copy(axis);
     q.x *= Math.sign(v.x);
     v.addScaledVector(q, 2 * (t - u[i]));
@@ -1143,10 +1036,10 @@ function printNumber(ctx, text, x, y, size, trim, back) {
     c.lineJoin = 'round';
     if (outline) {
       c.lineWidth = 10;
-      c.strokeStyle = INK;
+      c.strokeStyle = new THREE.Color(trim).getHSL({}, THREE.SRGBColorSpace).l < 0.48 ? PAPER : INK;
       c.strokeText(text, 0, 0, 156);
     }
-    c.fillStyle = outline ? trim : PAPER;
+    c.fillStyle = trim;
     c.fillText(text, 0, 0, 156);
     c.restore();
   };
@@ -1171,11 +1064,19 @@ function printNumber(ctx, text, x, y, size, trim, back) {
 export function paintKitAtlas(f, player, fold) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1024;
-  const ctx = canvas.getContext('2d'),
-    shoe = f.sneaker;
+  const ctx = canvas.getContext('2d');
   const css = (color) => (typeof color === 'number' ? new THREE.Color(color).getStyle() : color);
-  const team = css(player.teamColor ?? f.teamColor),
-    trim = css(player.trim ?? f.trim);
+  const kit = f.kit || {
+    primary: css(player.teamColor ?? f.teamColor), secondary: css(player.trim ?? f.trim),
+    pattern: 'side', number: PAPER, socks: PAPER,
+  };
+  const team = kit.primary;
+  const trim = kit.secondary;
+  // A near-black jersey and near-black shorts still need a visible stripe.
+  const lightness = (color) => new THREE.Color(color).getHSL({}, THREE.SRGBColorSpace).l;
+  const shortsInk = kit.shorts && Math.abs(lightness(kit.shorts) - lightness(team)) > 0.16 ? team : trim;
+  const edge = f.kit && ['s03', 's22'].includes(f.id) ? '#d5a442' : trim;
+  const shoe = { base: kit.shorts || team, sole: PAPER, accent: kit.sneakerAccent || trim, collar: team, lace: PAPER };
   const rect = (color, ...args) => {
     ctx.fillStyle = color;
     ctx.fillRect(...args);
@@ -1189,7 +1090,43 @@ export function paintKitAtlas(f, player, fold) {
     ctx.fillStyle = color;
     ctx.fill();
   };
-  rect(team, 0, 0, 1024, 1024);
+  // Torso UVs are centred on 256 / 768. Each leg wraps once around a 512px panel.
+  function panel(x, y, h, shorts, back = false) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    ctx.rect(0, 0, 512, h);
+    ctx.clip();
+    rect(shorts ? kit.shorts || team : team, 0, 0, 512, h);
+    const ink = shorts ? shortsInk : trim;
+    if (shorts) ctx.globalAlpha = 0.72;
+    switch (kit.pattern) {
+      case 'vstripes':
+        for (let i = -4; i <= 4; i++) rect(ink, 272 + i * 64, 0, 32, h);
+        break;
+      case 'hstripes':
+        for (let i = 16; i < h; i += 75) rect(ink, 0, i, 512, 32);
+        break;
+      case 'half':
+        rect(ink, back ? 0 : 256, 0, 256, h);
+        break;
+      case 'side':
+        rect(ink, 0, 0, shorts ? 65 : 181, h);
+        rect(ink, shorts ? 447 : 331, 0, 181, h);
+        break;
+      case 'sash':
+        ctx.beginPath();
+        ctx.moveTo(back ? 105 : 407, 0);
+        ctx.lineTo(back ? 407 : 105, h);
+        stripe(ink, 64);
+        break;
+      case 'solid': break;
+    }
+    ctx.restore();
+  }
+  panel(0, 0, 512, false);
+  panel(512, 0, 512, false, true);
+  panel(0, 512, 286, true);
   if (fold) {
     ctx.globalAlpha = 0.08;
     ctx.drawImage(fold, 0, 0, 1024, 800);
@@ -1212,7 +1149,7 @@ export function paintKitAtlas(f, player, fold) {
       ctx.lineTo(256, 0);
       fill(f.skin);
       stripe(INK, 12);
-      stripe(trim, 6);
+      stripe(edge, 6);
       ctx.restore();
     }
     ctx.beginPath();
@@ -1226,7 +1163,7 @@ export function paintKitAtlas(f, player, fold) {
     }
     fill(f.skin);
     stripe(INK, 15);
-    stripe(trim, 8);
+    stripe(edge, 8);
     ctx.textAlign = 'center';
     ctx.font = '900 34px "Smiley Sans","Microsoft YaHei",sans-serif';
     const mark = back ? player.name || f.name : player.wordmark || f.wordmark;
@@ -1236,7 +1173,7 @@ export function paintKitAtlas(f, player, fold) {
     const y = back ? 137 : 176;
     ctx.strokeText(mark, 0, y, 169);
     ctx.fillText(mark, 0, y, 169);
-    printNumber(ctx, String(player.jerseyNum ?? f.jerseyNum), 0, back ? 353 : 333, back ? 205 : 150, trim, back);
+    printNumber(ctx, String(player.jerseyNum ?? f.jerseyNum), 0, back ? 353 : 333, back ? 205 : 168, kit.number, back);
     ctx.restore();
   }
   rect(INK, 148, 512, 46, 287);
@@ -1244,10 +1181,12 @@ export function paintKitAtlas(f, player, fold) {
   rect(team, 166, 512, 10, 287);
   for (const y of [526, 767]) {
     rect(INK, 0, y, 512, 21);
-    rect(trim, 0, y + 5, 512, 10);
+    rect(edge, 0, y + 5, 512, 10);
   }
-  rect(PAPER, 512, 512, 512, 512);
+  rect(kit.socks, 512, 512, 512, 512);
+  ctx.globalAlpha = 0.15;
   for (let i = 516; i < 1024; i += 12) rect('#e7d9c2', i, 512, 3, 512);
+  ctx.globalAlpha = 1;
   rect(INK, 512, 532, 512, 16);
   rect(team, 512, 559, 512, 26);
   rect(team, 512, 593, 512, 8);
@@ -1268,14 +1207,23 @@ export function paintKitAtlas(f, player, fold) {
     ctx.lineTo(208 + i * 26, 897 + i * 7);
     stripe(shoe.lace, 10);
   }
-  rect(INK, 0, 963, 512, 61);
-  rect(trim, 8, 963, 7, 61);
-  rect(team, 196, 963, 19, 61);
-  rect(PAPER, 248, 963, 116, 61);
-  rect(team, 259, 963, 15, 61);
-  rect(trim, 333, 963, 14, 61);
-  rect({ team, paper: PAPER, gold: GOLD, ink: INK }[f.headband] || team, 389, 970, 123, 47);
-  rect(f.headband === 'ink' ? GOLD : INK, 444, 979, 13, 27);
+  rect(f.skin, 0, 963, 512, 61);
+  if (f.tattoo) {
+    rect('#443944', 12, 963, 9, 61);
+    rect('#3e3441', 29, 963, 32, 61);
+    rect('#59434a', 71, 963, 8, 61);
+    for (let x = 95; x < 206; x += 28) {
+      ctx.beginPath();
+      ctx.moveTo(x, 963);
+      ctx.lineTo(x + 14, 995);
+      ctx.lineTo(x, 1024);
+      stripe('#483947', 9);
+    }
+  }
+  rect(GOLD, 240, 963, 134, 61);
+  rect('#cc862d', 252, 963, 6, 61);
+  rect('#cc862d', 353, 963, 6, 61);
+  rect(f.headband || team, 383, 963, 129, 61);
   const t = new THREE.CanvasTexture(canvas);
   t.colorSpace = THREE.SRGBColorSpace;
   t.flipY = false;
@@ -1328,7 +1276,7 @@ function silhouette(parts) {
 export function buildPlayerParts(base, f) {
   const { bodyGeo, faceGeo, eyeGeo } = buildWarpedBodyAndFace(f, base.body.geometry, base.eyes);
   const [shins, crew] = socks(base.socks, f.bodyW);
-  const hair = buildHairGeometry(f, f.visualProfileId, base.body);
+  const hair = buildHairGeometry(f, f.id, base.body);
   const tank = deflateJerseySleeves(base.jersey, f.bodyW),
     pants = shorts(base.shorts, f.bodyW);
   const kit = mergeSkinnedGeometries([

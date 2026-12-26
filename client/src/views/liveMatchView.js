@@ -69,6 +69,7 @@ export function createLiveMatchView(root, ctx) {
   let socket = null;
   let matchId = null;
   let latestSnap = null;
+  let isClassic = false;
   let homeTeam = { nameCn: '赤焰飓风', primaryColor: '#e2311f' };
   let awayTeam = { nameCn: '陵南铁骑', primaryColor: '#1b56e0' };
   let userBenchList = [];
@@ -147,10 +148,10 @@ export function createLiveMatchView(root, ctx) {
 
           <!-- 3.1 Top-Left Skewed Broadcast Scoreboard (skew(-7deg)) + PBP Lines -->
           <div class="hud-top-left">
-            <div class="hud-scoreboard" id="hud-scoreboard" style="--sb-home:${escapeHtml(homeTeam.primaryColor || '#e2311f')};--sb-away:${escapeHtml(awayTeam.primaryColor || '#1b56e0')};">
+            <div class="hud-scoreboard" id="hud-scoreboard" style="--sb-home:var(--blue);--sb-away:var(--red);">
               <div class="hud-sb-team home">
                 <div class="hud-sb-twinbars" aria-hidden="true"><i></i><i></i></div>
-                <span class="hud-sb-name" id="sb-home-name">${escapeHtml(homeTeam.nameCn)}</span>
+                <span class="hud-sb-name" id="sb-home-name">${isClassic ? '我方' : escapeHtml(homeTeam.nameCn)}</span>
               </div>
 
               <div class="hud-sb-score-seg">
@@ -162,7 +163,7 @@ export function createLiveMatchView(root, ctx) {
               </div>
 
               <div class="hud-sb-team away">
-                <span class="hud-sb-name" id="sb-away-name">${escapeHtml(awayTeam.nameCn)}</span>
+                <span class="hud-sb-name" id="sb-away-name">${isClassic ? 'AI 教练' : escapeHtml(awayTeam.nameCn)}</span>
                 <div class="hud-sb-twinbars" aria-hidden="true"><i></i><i></i></div>
               </div>
 
@@ -479,7 +480,8 @@ export function createLiveMatchView(root, ctx) {
     clearTimeout(drawerTimer);
     drawerTimer = null;
     lastDrawerPaint = performance.now();
-    const names = { homeName: homeTeam.nameCn, awayName: awayTeam.nameCn };
+    const names = isClassic ? { homeName: '我方', awayName: 'AI 教练' }
+      : { homeName: homeTeam.nameCn, awayName: awayTeam.nameCn };
     const data = tab === 'events' ? null : normalizeLiveAnalytics(
       tab === 'shots' && shots.size ? { ...latestSnap, shots: [...shots.values()] } : latestSnap);
     let html;
@@ -635,7 +637,7 @@ export function createLiveMatchView(root, ctx) {
 
     // Full Report / Exit
     const openReport = () => {
-      if (finalReportId) ctx.exitLiveToAnalytics(finalReportId);
+      if (finalReportId) ctx.exitLiveToAnalytics(finalReportId, isClassic);
       else {
         tab = 'stats';
         setDrawer('expanded');
@@ -1185,6 +1187,7 @@ export function createLiveMatchView(root, ctx) {
       if (!el) {
         el = document.createElement('div');
         el.className = 'world-nameplate';
+        el.style.setProperty('--side-ink', sp.sideColor || (player.side === 'away' ? '#e2311f' : '#1b56e0'));
         const number = document.createElement('span');
         number.className = 'np-num';
         number.textContent = '#' + (sp.jerseyNum ?? player.num ?? player.jerseyNum ?? '');
@@ -1246,8 +1249,10 @@ export function createLiveMatchView(root, ctx) {
       </div>
     `;
     dom.finalOverlay.classList.add('open');
-    api.invalidateMatchCaches(finalReportId);
-    ctx.refreshLeagueState().catch(() => {});
+    if (!isClassic) {
+      api.invalidateMatchCaches(finalReportId);
+      ctx.refreshLeagueState().catch(() => {});
+    }
     api.getMatchReport(finalReportId).catch(() => {});
   }
 
@@ -1255,9 +1260,10 @@ export function createLiveMatchView(root, ctx) {
     unmount();
 
     matchId = opts.matchId;
-    homeTeam = opts.homeTeam || homeTeam;
-    awayTeam = opts.awayTeam || awayTeam;
-    plateMode = opts.plateMode || 'dusk';
+    isClassic = Boolean(opts.isClassic || opts.mode === 'classic');
+    homeTeam = opts.homeTeam || opts.initialSnapshot?.homeTeam || homeTeam;
+    awayTeam = opts.awayTeam || opts.initialSnapshot?.awayTeam || awayTeam;
+    plateMode = opts.plateMode || opts.initialSnapshot?.plateMode || 'dusk';
     cameraMode = 'broadcast';
     risograph = true;
     cleanMode = false;
@@ -1280,12 +1286,13 @@ export function createLiveMatchView(root, ctx) {
 
     const current = ctx.isCurrent();
     userBenchList = [];
-    if (!opts.initialSnapshot?.homeBench) {
+    if (!isClassic && !opts.initialSnapshot?.homeBench) {
       ctx.getRosterData().then((data) => {
         if (current()) userBenchList = [...(data.starters || []), ...(data.bench || [])];
       }).catch(() => {});
     }
 
+    root.classList.toggle('is-classic', isClassic);
     buildShell();
     ultimateOverlay = createUltimateOverlay(dom.stageRoot);
     wireControls();
@@ -1380,13 +1387,13 @@ export function createLiveMatchView(root, ctx) {
     try {
       instance = new MatchRenderer3D({
         container: dom.canvasHost,
-        venueId: opts.venueId || 'lnsy_j_east',
+        venueId: opts.venueId || opts.initialSnapshot?.venueId || 'lnsy_j_east',
         plateMode,
         risograph,
         cameraMode,
         onFrame: handleRendererFrame,
       });
-      await instance.init();
+      await instance.init(latestSnap);
       instance.setSoundMuted(soundMuted);
       if (!current()) {
         instance.dispose();

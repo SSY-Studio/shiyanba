@@ -1,4 +1,4 @@
-import { CBA_RULES, POSITIONS } from '../../../shared/basketball-constants.js';
+import { CBA_RULES, POSITIONS, canonicalPlayerId } from '../../../shared/basketball-constants.js';
 import { decode,meta,news,roster,transaction,fail,assignSlots,finances,salary,money } from '../db/store.js';
 import { getRosterPayload } from './seasonEngine.js';
 import { clamp } from './tacticsMath.js';
@@ -150,7 +150,10 @@ export function evaluateTrade(db, proposal={}) {
   const partner = market.otherTeams.find(t=>t.id===proposal.partnerTeamId);
   if (!partner) fail('请选择有效的交易对手');
   const p = { partnerTeamId:partner.id };
-  for (const key of keys) p[key] = proposal[key]===undefined ? [] : proposal[key];
+  for (const key of keys) {
+    const ids = proposal[key] === undefined ? [] : proposal[key];
+    p[key] = key.endsWith('PlayerIds') && Array.isArray(ids) ? ids.map(canonicalPlayerId) : ids;
+  }
   const session = negotiation(market,partner);
   const result = session.assess(p);
   if (!result.aiAccepted && !result.capErrors.some(e=>e.startsWith('OWNERSHIP') || e.includes('请选择'))) {
@@ -177,7 +180,7 @@ export function executeTrade(db,proposal) {
     const { partnerTeamId,sendPlayerIds=[],receivePlayerIds=[],sendPickIds=[],receivePickIds=[] } = proposal;
     const player = db.prepare('UPDATE players SET team_id=? WHERE id=? RETURNING name_cn');
     const pick = db.prepare('UPDATE draft_picks SET owner_team_id=? WHERE id=? RETURNING label');
-    const transfer = (to,ps,ds) => [...ps.map(id=>player.get(to,id).name_cn),...ds.map(id=>pick.get(to,id).label)].join('、');
+    const transfer = (to,ps,ds) => [...ps.map(id=>player.get(to,canonicalPlayerId(id)).name_cn),...ds.map(id=>pick.get(to,id).label)].join('、');
     const sent = transfer(partnerTeamId,sendPlayerIds,sendPickIds);
     const received = transfer(userTeamId,receivePlayerIds,receivePickIds);
     if (sendPlayerIds.length || receivePlayerIds.length) {
@@ -185,7 +188,7 @@ export function executeTrade(db,proposal) {
       normalize(db,partnerTeamId);
     }
     const partner = db.prepare('SELECT name_cn FROM teams WHERE id=?').get(partnerTeamId);
-    const newsItem = news(db,day,'交易',`重磅！赤焰飓风与${partner.name_cn}完成交易`,
+    const newsItem = news(db,day,'交易',`重磅！实验赤焰飓风与${partner.name_cn}完成交易`,
       [sent && `赤焰送出${sent}`,received && `得到${received}`].filter(Boolean).join('，')+'。',userTeamId);
     return { success:true,evaluation,newsItem,updatedRoster:getRosterPayload(db,userTeamId) };
   });
@@ -194,10 +197,10 @@ export function executeTrade(db,proposal) {
 export function signFreeAgent(db,{playerId,waivePlayerId}={}) {
   return transaction(db, () => {
     const { day,userTeamId } = meta(db);
-    const fa = roster(db,null).find(p=>p.id===playerId);
+    const fa = roster(db,null).find(p=>p.id===canonicalPlayerId(playerId));
     if (!fa) fail('该球员不在自由市场');
     const players = roster(db,userTeamId);
-    const waive = players.find(p=>p.id===waivePlayerId);
+    const waive = players.find(p=>p.id===canonicalPlayerId(waivePlayerId));
     if (waivePlayerId!=null && !waive) fail('只能裁掉本队现役球员');
     const remaining=players.length-Number(!!waive);
     if (remaining<minRosterSize || remaining+1>maxRosterSize) fail('ROSTER_BOUNDS 裁员及签约时须保持 8–15 人阵容');
@@ -208,7 +211,7 @@ export function signFreeAgent(db,{playerId,waivePlayerId}={}) {
     if (waive?.isStarter) normalize(db,userTeamId,fa.id);
     else if (waive) assignSlots(db,[...players.filter(p=>p!==waive).map(p=>p.id),fa.id]);
     const updatedRoster = getRosterPayload(db,userTeamId);
-    const newsItem = news(db,day,'签约',`赤焰飓风签下${fa.nameCn}`,
+    const newsItem = news(db,day,'签约',`${updatedRoster.team.nameCn}签下${fa.nameCn}`,
       `${fa.pos} ${fa.nameCn}以 $${fa.salary}M 加入第二阵容。${waive?'球队同时裁掉了'+waive.nameCn+'。':''}`,userTeamId);
     return { success:true,signedPlayer:updatedRoster.bench.find(p=>p.id===fa.id),
       waivedPlayer:waive?roster(db,null).find(p=>p.id===waive.id):null,newsItem,updatedRoster };

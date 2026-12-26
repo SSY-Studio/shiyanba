@@ -2,7 +2,7 @@
 // COURT BOSS // Shared UI Helpers, Normalizers, Cel Jersey Crests & Cards
 // ============================================================================
 
-import { POSITION_LABELS, getUltimateForPlayer } from '@shared/basketball-constants.js';
+import { POSITION_LABELS, getShiyanPlayer, getUltimateForPlayer } from '@shared/basketball-constants.js';
 import { escapeHtml, normalizeAssetUrl } from './coreHelpers.js';
 export * from './coreHelpers.js';
 
@@ -24,6 +24,8 @@ export function getTierLabel(tier) {
 // ---- Normalize Backend Player Objects Cleanly ----
 export function normalizePlayer(raw) {
   if (!raw) return null;
+  const signature = getShiyanPlayer(raw.id ?? raw.playerId);
+  if (signature) raw = { ...signature, ...raw, id: signature.id };
   const pos = (raw.pos || raw.position || 'PG').toUpperCase();
   const ovr = Number(raw.ovr ?? raw.overall ?? 75);
   const tier = getTierFromOvr(ovr, raw.tier);
@@ -31,11 +33,9 @@ export function normalizePlayer(raw) {
   const nameCn = raw.nameCn || raw.name_cn || raw.name || '未知球员';
   const nameEn = raw.nameEn || raw.name_en || raw.englishName || `PLAYER #${num}`;
   const ult = getUltimateForPlayer(raw);
-  // A normalized player can be passed back through the wall, modal and card renderers.
-  const classicArt = normalizeAssetUrl('classicArt' in raw ? raw.classicArt : raw.art || raw.artUrl || raw.art_url || null);
-  const ultArt = normalizeAssetUrl(raw.ultArt || ult?.art || null);
-  const hasSignatureUlt = Boolean(ult?.playerId && String(ult.playerId) === String(raw.id));
-  const actionArt = (hasSignatureUlt || classicArt) ? ultArt : null;
+  const actionArt = signature?.art || null;
+  const ultArt = actionArt || normalizeAssetUrl(raw.ultArt || ult.art);
+  const kit = signature?.kitPalette;
 
   const ratings = raw.ratings || raw.attributes || {};
   const sht = Number(raw.sht ?? ratings.sht ?? ratings.shooting ?? Math.min(99, ovr - 2));
@@ -54,20 +54,8 @@ export function normalizePlayer(raw) {
         { key: '体能', val: ath },
       ];
 
-  let shards = raw.shards;
-  if (typeof shards === 'string') {
-    try { shards = JSON.parse(shards); } catch { shards = null; }
-  }
-  if (!Array.isArray(shards) || shards.length < 4) {
-    const posPalette = {
-      PG: ['#9b1b22', '#e2311f', '#1b56e0', '#ffd34d'],
-      SG: ['#12327a', '#1b56e0', '#e2311f', '#ffd34d'],
-      SF: ['#9e550e', '#ef4a2a', '#18936a', '#ffd34d'],
-      PF: ['#0c5240', '#18936a', '#e2311f', '#ffd34d'],
-      C:  ['#8a1920', '#101a4d', '#f3ae2b', '#ffd34d'],
-    };
-    shards = posPalette[pos] || posPalette.PG;
-  }
+  const shards = kit ? [kit.primary, kit.secondary, kit.shorts, kit.sneakerAccent]
+    : ['#192a56', '#253b6a', '#0d1430', '#fbf0d9'];
 
   let tendencies = raw.tendencies;
   if (typeof tendencies === 'string') {
@@ -87,25 +75,21 @@ export function normalizePlayer(raw) {
   }
   const sStats = raw.seasonStats || raw.season_stats || {};
   if (!Array.isArray(career) || !career.length) {
-    const gp = Math.max(1, Number(sStats.gp ?? sStats.games ?? 12));
-    const ppg = raw.ppg ?? (sStats.pts != null ? (sStats.pts / gp).toFixed(1) : (ovr * 0.23 - 4).toFixed(1));
-    const rpg = raw.rpg ?? (sStats.reb != null ? (sStats.reb / gp).toFixed(1) : (pos === 'C' || pos === 'PF' ? 8.2 : 4.1).toFixed(1));
-    const apg = raw.apg ?? (sStats.ast != null ? (sStats.ast / gp).toFixed(1) : (pos === 'PG' ? 7.8 : 2.9).toFixed(1));
-    const spg = raw.spg ?? (sStats.stl != null ? (sStats.stl / gp).toFixed(1) : '1.4');
-    const bpg = raw.bpg ?? (sStats.blk != null ? (sStats.blk / gp).toFixed(1) : (pos === 'C' ? '2.1' : '0.6'));
+    const games = Number(sStats.gp ?? sStats.games);
+    const average = (v, k) => v ?? (games > 0 && sStats[k] != null ? (sStats[k] / games).toFixed(1) : '—');
     career = [
-      { k: '场均分', v: String(ppg) },
-      { k: '篮板', v: String(rpg) },
-      { k: '助攻', v: String(apg) },
-      { k: '抢断', v: String(spg) },
-      { k: '盖帽', v: String(bpg) },
+      { k: '场均分', v: average(raw.ppg, 'pts') },
+      { k: '篮板', v: average(raw.rpg, 'reb') },
+      { k: '助攻', v: average(raw.apg, 'ast') },
+      { k: '抢断', v: average(raw.spg, 'stl') },
+      { k: '盖帽', v: average(raw.bpg, 'blk') },
     ];
   }
 
   return {
     ...raw,
     id: raw.id,
-    teamId: raw.teamId || raw.team_id || 'crimson_flame',
+    teamId: raw.teamId ?? raw.team_id ?? raw.ownerTeamId,
     num,
     nameCn,
     nameEn,
@@ -118,11 +102,11 @@ export function normalizePlayer(raw) {
     contractYears: Number(raw.contractYears ?? raw.contract_years ?? 3),
     isStarter: Boolean(raw.isStarter ?? raw.is_starter ?? (raw.lineupSlot != null && raw.lineupSlot >= 0)),
     lineupSlot: raw.lineupSlot ?? raw.lineup_slot ?? null,
-    art: actionArt || classicArt,
-    classicArt,
+    art: actionArt,
     actionArt,
-    hasDualArt: Boolean(classicArt && ultArt && classicArt !== ultArt),
-    hasSignatureUlt,
+    hasSignatureUlt: Boolean(signature),
+    // The gallery groups Bellingham with the international stars. Keep the original classGroup intact.
+    cardGroup: signature?.id !== 's22' && raw.classGroup === '2401班' ? '2401班' : '其他球星',
     ultId: raw.ultId || ult.id,
     ultName: raw.ultName || ult.nameCn,
     ultEn: raw.ultEn || ult.nameEn,
@@ -153,32 +137,15 @@ export function normalizePlayer(raw) {
 // ---- Bold Cel-Shaded Jersey Crest SVG for Players Without Cutout Art ----
 export function renderJerseyCrestSVG(player, primaryOverride = null) {
   const p = normalizePlayer(player);
-  const cMain = primaryOverride || p.shards[1] || '#1b56e0';
-  const cDark = p.shards[0] || '#0d1430';
-  const cAcc = p.shards[3] || '#ffd34d';
-  return `
-    <svg viewBox="0 0 220 250" style="width:100%;height:100%;display:block;filter:drop-shadow(5px 7px 0 rgba(13,20,48,0.62));" aria-label="${escapeHtml(p.nameCn)} 球衣徽章">
-      <!-- Outer Double Cream Sticker Rim -->
-      <path d="M58 18 L86 18 C92 38 128 38 134 18 L162 18 L194 64 L172 102 L162 94 L162 224 L58 224 L58 94 L48 102 L26 64 Z"
-            fill="#fff5de" stroke="#fff5de" stroke-width="18" stroke-linejoin="round" />
-      <!-- Navy Ink Cutout Contour -->
-      <path d="M58 18 L86 18 C92 38 128 38 134 18 L162 18 L194 64 L172 102 L162 94 L162 224 L58 224 L58 94 L48 102 L26 64 Z"
-            fill="${cMain}" stroke="#0d1430" stroke-width="8" stroke-linejoin="round" />
-      <!-- Cool-Shifted Cel Shadow Band (Right Half) -->
-      <path d="M132 18 L162 18 L194 64 L172 102 L162 94 L162 224 L118 224 L132 18 Z"
-            fill="${cDark}" opacity="0.46" />
-      <!-- Diagonal Racing Sash -->
-      <polygon points="58,144 162,102 162,126 58,168" fill="${cAcc}" stroke="#0d1430" stroke-width="4" />
-      <!-- Collar Trim -->
-      <path d="M84 18 C92 44 128 44 136 18" fill="none" stroke="${cAcc}" stroke-width="8" stroke-linecap="round" />
-      <!-- Bold Jersey Number -->
-      <text x="110" y="128" text-anchor="middle" fill="#fbf0d9" stroke="#0d1430" stroke-width="10" paint-order="stroke fill"
-            font-family="Barlow Condensed, sans-serif" font-weight="700" font-size="76">#${escapeHtml(p.num)}</text>
-      <!-- Position Ribbon -->
-      <rect x="64" y="176" width="92" height="30" fill="#0d1430" stroke="#fbf0d9" stroke-width="3" transform="skewX(-8) translate(16,0)" />
-      <text x="110" y="198" text-anchor="middle" fill="${cAcc}" font-family="Smiley Sans, Microsoft YaHei UI, sans-serif" font-size="18">${escapeHtml(p.pos)} · ${escapeHtml(p.ovr)}</text>
-    </svg>
-  `;
+  const color = primaryOverride || '#172657';
+  const label = p.hasSignatureUlt ? escapeHtml(p.nameCn) : '青训轮换';
+  return `<svg viewBox="0 0 180 205" width="100%" height="100%" role="img" aria-label="${label}">
+    <path d="M57 12Q90 64 123 12L149 23Q135 70 162 83L149 184Q90 199 31 184L18 83Q45 70 31 23Z"
+      fill="${escapeHtml(color)}" stroke="#fbf0d9" stroke-width="7"/>
+    <path d="M49 17Q90 80 131 17M24 94L36 177L52 180L37 92M156 94L144 177L128 180L143 92" fill="none" stroke="#fbf0d9" stroke-width="4"/>
+    <g fill="#fbf0d9" text-anchor="middle" font-weight="900"><text x="90" y="80" font-size="15">${label}</text>
+    <text x="90" y="147" font-family="Barlow Condensed, sans-serif" font-size="65">${escapeHtml(p.num)}</text></g>
+  </svg>`;
 }
 
 // ---- Half-Court Play Diagrams for All 4 Offensive + 5 Defensive Schemes ----
@@ -371,8 +338,10 @@ export function renderStarterUltimates(starters, preview = false) {
     </div>`).join('')}</div>`;
 }
 
-export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag = "CRIMSON FLAME · '96", artMode = 'action' } = {}) {
+export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag } = {}) {
   const p = normalizePlayer(rawPlayer);
+  const ownership = p.isUserOwned ? (p.isStarter ? '★ 本队首发' : '★ 本队替补')
+    : p.ownerTeamName ? `可交易 · ${p.ownerTeamName}` : (teamTag || '自由球员');
   const statsHTML = p.stats
     .map(
       (s) => `
@@ -383,15 +352,11 @@ export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag =
     )
     .join('');
 
-  const art = artMode === 'classic' ? p.classicArt || p.actionArt : p.actionArt || p.classicArt;
-  const fallback = p.hasDualArt && art === p.actionArt
-    ? `data-classic-src="${escapeHtml(p.classicArt)}" onerror="this.onerror=null;this.src=this.dataset.classicSrc"` : '';
-  const artBlock = art
-    ? `<img src="${escapeHtml(art)}" alt="${escapeHtml(p.nameCn)} #${escapeHtml(p.num)}" loading="eager" ${fallback} />`
-    : `<div style="width:76%;height:88%;display:flex;align-items:center;justify-content:center;">${renderJerseyCrestSVG(p)}</div>`;
+  const artBlock = `${p.art ? `<img src="${escapeHtml(p.art)}" alt="${escapeHtml(p.nameCn)}" onerror="this.remove()" />` : ''}
+    <div class="card-crest">${renderJerseyCrestSVG(p, p.kitPalette?.primary)}</div>`;
 
   return `
-    <div class="collectible-card tier-${p.tier} paper-grain">
+    <div class="collectible-card tier-${p.tier} paper-grain${p.art ? '' : ' academy-card'}">
       <div class="card-tier-ribbon"></div>
       <div class="card-layer-bg">${buildShardBackground(p.shards)}</div>
       <div class="card-layer-halftone"></div>
@@ -399,7 +364,7 @@ export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag =
 
       <div class="card-layer-type">
         <div class="card-micro-header">
-          <span>${escapeHtml(teamTag)}</span>
+          <span>${escapeHtml(ownership)}</span>
           <span>${escapeHtml(p.tierLabel)}</span>
         </div>
         <div class="card-watermark-name">${escapeHtml(p.nameEn)}</div>
@@ -521,7 +486,7 @@ export function renderCardBackHTML(rawPlayer) {
     .join('');
 
   return `
-    <div class="collectible-card tier-${p.tier} paper-grain">
+    <div class="collectible-card tier-${p.tier} paper-grain${p.art ? '' : ' academy-card'}">
       <div class="card-tier-ribbon"></div>
       <div class="card-back-inner">
         <div class="back-header">

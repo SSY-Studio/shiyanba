@@ -44,6 +44,8 @@ export default defineConfig({
         manualChunks(id) {
           const file = id.replaceAll('\\', '/');
           if (file.includes('/node_modules/three/')) return 'three';
+          if (file.endsWith('/campus/playerCardViewer3D.js')) return 'player-viewer';
+          if (/\/campus\/(playerProfiles|playerSkeleton3D|movesPlayer|lnsyMapData)\.js$/.test(file)) return 'player-rig';
           if (file.includes('/client/src/campus/')) return 'campus-3d';
           if (file.endsWith('/views/proDataWidgets.js')) return 'pro-analytics';
           if (file.endsWith('/views/liveMatchView.js')) return 'view-live';

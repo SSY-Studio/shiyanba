@@ -38,6 +38,7 @@ const cache = new Map();
 const inflight = new Map();
 const urls = {
   league: API_ENDPOINTS.LEAGUE_STATE,
+  catalog: API_ENDPOINTS.CATALOG_24,
   roster: API_ENDPOINTS.ROSTER_GET,
   market: API_ENDPOINTS.TRADE_MARKET,
   history: API_ENDPOINTS.MATCH_LIST,
@@ -95,7 +96,9 @@ async function post(url, body, keys) {
   return data;
 }
 
-const rosterKeys = [urls.roster, urls.league];
+const roomUrl = (endpoint, id) => endpoint.replace(':roomId', encodeURIComponent(id));
+const roomAction = (endpoint) => (id, body = {}) => post(roomUrl(endpoint, id), body);
+const rosterKeys = [urls.roster, urls.league, urls.catalog];
 const tradeKeys = [...rosterKeys, urls.market];
 const matchKeys = [urls.history, urls.league];
 
@@ -108,8 +111,8 @@ export function nextOpponent(state) {
 }
 
 const primary = {
-  lobby: [urls.league], tactics: [urls.roster], cards: [urls.roster],
-  trade: [urls.market], pass: rosterKeys, prematch: rosterKeys, analytics: [urls.history],
+  lobby: [urls.league], tactics: [urls.roster], cards: [urls.catalog, urls.roster],
+  trade: [urls.market], pass: [urls.league, urls.roster], prematch: [urls.league, urls.roster], analytics: [urls.history],
 };
 
 export const api = {
@@ -130,6 +133,16 @@ export const api = {
     }
   },
   getLeagueState: (options) => get(urls.league, options),
+  getCatalog24: (options) => get(urls.catalog, options),
+  createClassicRoom: (body = {}) => post(API_ENDPOINTS.CLASSIC_ROOMS, body),
+  getClassicRoom: (id) => request(roomUrl(API_ENDPOINTS.CLASSIC_ROOM, id)),
+  submitClassicRps: roomAction(API_ENDPOINTS.CLASSIC_RPS),
+  updateClassicConfig: roomAction(API_ENDPOINTS.CLASSIC_CONFIG),
+  pickClassicPlayer: roomAction(API_ENDPOINTS.CLASSIC_PICK),
+  stepClassicAi: roomAction(API_ENDPOINTS.CLASSIC_AI_STEP),
+  quickDraftClassic: roomAction(API_ENDPOINTS.CLASSIC_QUICK_DRAFT),
+  updateClassicLineup: roomAction(API_ENDPOINTS.CLASSIC_LINEUP),
+  startClassicMatch: roomAction(API_ENDPOINTS.CLASSIC_START_MATCH),
   getRoster: (options) => get(urls.roster, options),
   getTradeMarket: (options) => get(urls.market, options),
   getMatchHistory: (options) => get(urls.history, options),
@@ -144,7 +157,7 @@ export const api = {
   signFreeAgent: (payload) => post(API_ENDPOINTS.FREE_AGENT_SIGN, payload, tradeKeys),
   startMatch: (payload = {}) => post(API_ENDPOINTS.MATCH_START, payload, matchKeys),
   invalidateMatchCaches(id) {
-    invalidate(...matchKeys, urls.roster, urls.market, ...(id ? [urls.report(id)] : []));
+    invalidate(...matchKeys, urls.catalog, urls.roster, urls.market, ...(id ? [urls.report(id)] : []));
   },
 };
 

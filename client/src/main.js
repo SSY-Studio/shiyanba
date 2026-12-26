@@ -11,6 +11,7 @@ import { createLobbyView } from './views/lobbyView.js';
 import { normalizeTeam, triggerComicCutin, triggerComicPop } from './views/coreHelpers.js';
 
 const loaders = {
+  classic: () => import('./views/classicView.js'),
   tactics: () => import('./views/tacticsView.js'),
   cards: () => import('./views/cardsView.js'),
   trade: () => import('./views/tradeView.js'),
@@ -49,6 +50,7 @@ function muteNavHover(btn, muted) {
 
 const ROUTE_THEMES = {
   lobby: 'crimson',
+  classic: 'indigo',
   prematch: 'crimson',
   live: 'indigo',
   tactics: 'emerald',
@@ -193,7 +195,7 @@ function bootstrap() {
       try {
         const cards = await load('cards');
         if (!current()) return;
-        inspectModal ??= cards.mountInspectModal(document.querySelector('#inspect-modal'));
+        inspectModal ??= cards.mountInspectModal(document.querySelector('#inspect-modal'), ctx);
         inspectModal.open(player);
       } catch (err) {
         triggerComicPop(err.message, null, 'red');
@@ -209,14 +211,17 @@ function bootstrap() {
     openPrematch(opponentId = null) {
       switchView('prematch', opponentId);
     },
+    launchMatch(matchOpts) {
+      return switchView('live', matchOpts);
+    },
     launchLiveMatch(matchOpts) {
       switchView('live', matchOpts);
     },
     exitLiveToLobby() {
       switchView('lobby');
     },
-    exitLiveToAnalytics(matchId) {
-      switchView('analytics', matchId);
+    exitLiveToAnalytics(matchId, isClassic = false) {
+      switchView('analytics', isClassic ? { matchId, isClassic } : matchId);
     },
   };
 
@@ -235,7 +240,12 @@ function bootstrap() {
         views[id] = module['create' + name + 'View'](document.querySelector('#view-' + id), ctx);
       }
       loadingView = false;
+      inspectModal?.close();
       views[currentView]?.unmount?.();
+      if (location.hash !== '#' + id) {
+        const method = currentView === 'live' || !location.hash ? 'replaceState' : 'pushState';
+        history[method](null, '', '#' + id);
+      }
       activeToken = token;
       currentView = id;
       navBtns.forEach((btn) => {
@@ -288,8 +298,14 @@ function bootstrap() {
     }
   });
 
-  // Boot directly into Lobby with real SQLite league state
-  switchView('lobby');
+  function routeFromHash() {
+    const id = location.hash.slice(1);
+    // An unqualified live URL has no running match to attach to.
+    switchView(id !== 'live' && Object.hasOwn(ROUTE_THEMES, id) ? id : 'lobby');
+  }
+  window.addEventListener('hashchange', routeFromHash);
+  routeFromHash();
+  if (location.hash !== '#lobby') ctx.refreshLeagueState().catch(() => {});
 }
 
 document.addEventListener('DOMContentLoaded', bootstrap);

@@ -214,7 +214,8 @@ export function resolveCollisions(players, g) {
         corrected = true;
       }
     }
-    if (check && !corrected) return;
+    // A clean sweep at full diameter also satisfies the smaller final tolerance.
+    if (!corrected) return;
   }
   unpin(players);
 }

@@ -167,7 +167,7 @@ export function normalizeLiveAnalytics(source = {}) {
 }
 
 export function renderMomentumWaveSVG(series, {
-  homeColor = '#e2311f', awayColor = '#4c8dff', width = 390, height = 112,
+  homeColor = '#1b56e0', awayColor = '#e2311f', width = 390, height = 112,
 } = {}) {
   const data = list(series);
   const periods = Math.max(4, ...data.map((p) => num(p.quarter)));
@@ -337,10 +337,10 @@ export function renderAttackZonesSVG(attackZones, { homeName = '主队', awayNam
       const w = 23 + home * 0.25;
       return `<g transform="translate(${65 + i * 130},0)">
         <text y="23" fill="#fbf0d9" font-size="13">${['左翼 LEFT', '中路 PAINT', '右翼 RIGHT'][i]}</text>
-        <path d="M0 ${158 - h} L${w + 12} ${186 - h} H${w} V158 H${-w} V${186 - h} H${-w - 12}Z" fill="#e2311f" fill-opacity="${0.46 + home * 0.0054}" stroke="#ef4a2a" stroke-width="2"/>
+        <path d="M0 ${158 - h} L${w + 12} ${186 - h} H${w} V158 H${-w} V${186 - h} H${-w - 12}Z" fill="#1b56e0" fill-opacity="${0.46 + home * 0.0054}" stroke="#4c8dff" stroke-width="2"/>
         <text y="151" font-size="23" fill="#fbf0d9">${home}%</text>
-        <rect x="-46" width="92" y="178" height="29" fill="#4c8dff" rx="3"/>
-        <text y="199" font-size="19" fill="#090e24">${away}%</text>
+        <rect x="-46" width="92" y="178" height="29" fill="#e2311f" rx="3"/>
+        <text y="199" font-size="19" fill="#fbf0d9">${away}%</text>
       </g>`;
     }).join('')}</svg>`;
 }

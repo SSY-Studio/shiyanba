@@ -121,7 +121,7 @@ export function buildPreviousGame(home,away) {
         headline:highlight.playerName+detail,detail:`赤焰 ${score.home} 比 ${score.away} 海湾`,score:{ ...score } });
     }
   }
-  timeline.unshift({ id:'tip',quarter:1,clock:180,side:'home',headline:'东场开球',detail:'雷震跳球拨给陆 燃。',score:{home:0,away:0} });
-  timeline.push({ id:'end',quarter:4,clock:0,side:'home',headline:'赤焰守住主场',detail:'陆 燃全场 30 分 11 助攻，赤焰迎来三连胜。',score:game.score });
+  timeline.unshift({ id:'tip',quarter:1,clock:180,side:'home',headline:'东场开球',detail:`${players.home[4].nameCn}跳球拨给${players.home[0].nameCn}。`,score:{home:0,away:0} });
+  timeline.push({ id:'end',quarter:4,clock:0,side:'home',headline:'赤焰守住主场',detail:`${players.home[0].nameCn}全场 30 分 11 助攻，赤焰迎来三连胜。`,score:game.score });
   return buildReport({ ...game,matchId:'match_g48_seed',gameLabel:'G48',day:0,venueId:'lnsy_j_east',plateMode:'dusk' });
 }

@@ -71,6 +71,7 @@ function when(g, player, ult) {
       if (p.offense === 'five_out') return '五外拉开，后撤出手';
       return;
     case 'iso_bulldoze':
+      if (p.three) return;
       if (p.offense === 'iso_clutch') return '强侧拉开，王牌单打';
       if (p.contestDist <= 2.2) return '顶住贴防，强攻出手';
       if (g.quarter >= 3) return '下半场王牌接管进攻';
@@ -86,7 +87,9 @@ export function evaluateAutoUltimate(g) {
   const p = g.play;
   if (!canTrigger(g)) return;
   const candidates = [p.shooter];
-  if (p.passer !== p.shooter && p.passer?.ultId === 'ult_imperial_symphony') candidates.push(p.passer);
+  if (p.passer && p.passer !== p.shooter && getUltimateForPlayer(p.passer).archetype === 'symphony_dime') {
+    candidates.push(p.passer);
+  }
   for (const d of p.defense) if (d.ultKind === 'guard') candidates.push(d);
   for (const player of candidates) {
     if (player.stamina < 25) continue;
@@ -98,7 +101,7 @@ export function evaluateAutoUltimate(g) {
     // repeat appearances without forcing a trigger in an ineligible possession.
     const pace = g.ultCount < 2 ? (g.quarter >= 3 ? 2 : 1) : g.ultCount < 4 ? 0.7 : 0.24;
     let weight = (ult.playerId ? 0.05 : 0.022) * pace;
-    if (ult.id === 'ult_ice_arrow' && (p.openCatch || g.quarter >= 4 ||
+    if (ult.playerId && ult.archetype === 'deep_three_arrow' && (p.openCatch || g.quarter >= 4 ||
       Math.abs(g.score.home - g.score.away) <= 6)) weight *= 1.4;
     if (g.ultRand() < weight) {
       return resolveUltimate(g, player, ult, { source: 'auto', triggerReason });
@@ -142,7 +145,7 @@ function prepareAwakenedShot(g, player, ult) {
   p.carrier = player.slot;
   p.pass = null;
   p.screenActive = false;
-  p.dunk = ult.archetype === 'tomahawk_slam' || ult.archetype === 'putback_quake';
+  p.dunk = ult.archetype === 'tomahawk_slam' || ult.archetype === 'putback_quake' || Boolean(ult.putbackOnAttack);
   g.measureRelease(true);
 }
 
@@ -279,7 +282,8 @@ export function applyUltimateShotOutcome(g) {
   } else {
     momentum(g, player, -4);
   }
-  g.settleShot({ made: defending ? !success : success, blocked: defending && success, foul: false }, pending);
+  const andOne = !defending && success && !p.three && pending.archetype === 'iso_bulldoze';
+  g.settleShot({ made: defending ? !success : success, blocked: defending && success, foul: andOne }, pending);
 }
 
 export function triggerCoachAwaken(g, playerId) {

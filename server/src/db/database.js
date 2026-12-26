@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { previousGame, seedLeague } from './seed.js';
+import { previousGame, reseedLeague, SEEDED_VERSION } from './seed.js';
 import { transaction } from './store.js';
 
 const defaultPath = path.resolve(import.meta.dirname, '../../data/court-boss.sqlite');
@@ -11,7 +11,7 @@ function migrateAssets(db) {
     WHERE lower(substr(art,-4)) IN ('.png','.jpg')`);
   const write = db.prepare('UPDATE matches SET report_json=? WHERE id=?');
   const seed = db.prepare("SELECT json_type(report_json,'$.liveAnalytics') AS type FROM matches WHERE id='match_g48_seed'").get();
-  if (seed && seed.type !== 'object') write.run(JSON.stringify(previousGame(db)), 'match_g48_seed');
+  if (seed && seed.type !== 'object') write.run(JSON.stringify(previousGame(db, { repair: true })), 'match_g48_seed');
   // Leave non-asset text, remote URLs and unrelated JSON fields byte-for-byte intact.
   const legacy = db.prepare(`SELECT id,report_json FROM matches
     WHERE report_json LIKE '%/assets/%.png%' OR report_json LIKE '%/assets/%.jpg%'`);
@@ -73,7 +73,8 @@ export function openDatabase({ dbPath = process.env.COURT_BOSS_DB_PATH || defaul
           team_id TEXT REFERENCES teams(id), created_at TEXT NOT NULL
         );
       `);
-      if (!db.prepare("SELECT 1 FROM league_meta WHERE key='seeded_version'").get()) seedLeague(db);
+      const version = db.prepare("SELECT value FROM league_meta WHERE key='seeded_version'").get()?.value;
+      if (version !== SEEDED_VERSION) reseedLeague(db);
       else migrateAssets(db);
     });
     return db;

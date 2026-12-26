@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { SHIYAN_24, canonicalPlayerId } from '@shared/basketball-constants.js';
 import { mapSimToVenueWorld } from './lnsyMapData.js';
 
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -499,7 +500,7 @@ export function preloadPlayerAssets() {
   return (preloading ||= Promise.all([loadModel(), preloadMoves('/models/')]).then(([model]) => (assets = model)));
 }
 
-const idOf = (p) => p?.id ?? p?.playerId;
+const idOf = (p) => canonicalPlayerId(p?.id ?? p?.playerId);
 export function blendSnapshotPlayer(prev, next, t, h = 1 / 15) {
   if (!prev || !next || idOf(prev) !== idOf(next) || h <= 0 || h > 0.3 || t >= 1) return next;
   const px = prev.simX ?? prev.x,
@@ -546,8 +547,42 @@ function spin(bone, axis, angle) {
   bone.updateMatrixWorld(true);
 }
 
+// Static bind geometry and maps may be shared. Skeletons and cel uniforms belong to one rig.
+class OutfitCache {
+  entries = new Map();
+
+  acquire(key, f, lettering) {
+    let item = this.entries.get(key);
+    if (!item) {
+      item = {
+        refs: 0, parts: buildPlayerParts(assets.base, f),
+        maps: { kit: paintKitAtlas(f, lettering, assets.foldCanvas),
+          face: paintFaceTexture(f), hair: buildHairTexture(f, f.id) },
+      };
+    }
+    this.entries.delete(key);
+    this.entries.set(key, item);
+    item.refs++;
+    this.trim(20);
+    return item;
+  }
+
+  trim(limit) {
+    for (const [key, item] of this.entries) {
+      if (this.entries.size <= limit) break;
+      if (item.refs) continue;
+      Object.values(item.parts).forEach((g) => g.dispose());
+      Object.values(item.maps).forEach((map) => map.dispose());
+      this.entries.delete(key);
+    }
+  }
+}
+
 export class PlayerSkeleton3D {
-  constructor(index, geometry, gradientMap) {
+  constructor(index, geometry, gradientMap, cache, initialPlayer = SHIYAN_24[index]) {
+    this.cache = cache || new OutfitCache();
+    this.ownsCache = !cache;
+    this.sideColor = index < 5 ? '#1b56e0' : '#e2311f';
     this.index = index;
     this.side = index < 5 ? 'home' : 'away';
     this.root = new T.Group();
@@ -584,9 +619,9 @@ export class PlayerSkeleton3D {
       this.saved = this.bones.map(() => new Q());
       this.lastPose = this.bones.map(() => new Q());
       this.savedHip = new V();
-      this.matRim = sticker(ink, 0.009);
+      this.matRim = sticker(this.sideColor, 0.012);
     }
-    this.setIdentity({ id: (index < 5 ? 'crimson_flame_' : 'lingnan_knights_') + ((index % 5) + 1) });
+    this.setIdentity(initialPlayer);
     this.reset();
   }
 
@@ -622,45 +657,37 @@ export class PlayerSkeleton3D {
   setIdentity(p) {
     const f = getPlayerVisualProfile(p),
       id = idOf(p) ?? f.id;
-    const teamColor = p.teamColor ?? f.teamColor,
-      jerseyNum = p.jerseyNum ?? p.jersey ?? p.num ?? p.number ?? f.jerseyNum;
+    const teamColor = f.kit?.primary ?? p.teamColor ?? f.teamColor,
+      jerseyNum = f.kit ? f.jerseyNum : p.jerseyNum ?? p.jersey ?? p.num ?? p.number ?? f.jerseyNum;
     const name = p.nameCn || p.name || p.playerName || (f.id === id ? f.name : p.nameEn || String(jerseyNum));
     const pos = p.pos || p.position || f.pos;
-    const heightCm = p.heightCm || f.heightCm;
+    const heightCm = f.kit ? f.heightCm : p.heightCm || p.h || 190;
     const scale = tallScale(heightCm, pos);
     this.root.scale.setScalar(this.fallback ? heightCm / 190 : scale);
     this.pos = pos;
     this.hv = sat(((p.weightKg || f.weightKg) - 79) / 40);
-    const wordmark = p.wordmark || p.teamNameEn || p.teamId?.split('_').pop().toUpperCase() || f.wordmark;
-    const trim = p.secondaryColor || f.trim;
+    const wordmark = f.kit ? f.wordmark : p.wordmark || p.teamNameEn || p.teamId?.split('_').pop().toUpperCase() || f.wordmark;
+    const trim = f.kit?.secondary || p.secondaryColor || f.trim;
     const key = [id, f.visualProfileId, teamColor, jerseyNum, name, wordmark, trim].join('|');
     if (key === this.identity) return;
-    const sameModel = this.profile === f && this.meshes.length > 0;
     this.identity = key;
     this.profile = f;
     this.playerId = id;
     this.jerseyNum = jerseyNum;
     this.teamColor = teamColor;
-    this.matRim.color.set(ink);
+    this.matRim.color.set(this.sideColor);
     if (this.fallback) {
       if (typeof document !== 'undefined')
         this.mat.map = createPlayerAtlas(teamColor, jerseyNum, this.index < 5, f.skin, ink, trim, this.mat.map);
       else this.mat.color.set(teamColor);
       return;
     }
-    const kit = paintKitAtlas(f, { name, jerseyNum, teamColor, wordmark, trim }, assets.foldCanvas);
-    // Jersey lettering or a trade can change without changing the player's build.
-    if (sameModel) {
-      this.mat.map.dispose();
-      this.mat.map = kit;
-      return;
-    }
     this.clearMeshes();
-    const parts = buildPlayerParts(assets.base, f);
-    const maps = { kit, face: paintFaceTexture(f), hair: buildHairTexture(f, f.visualProfileId), body: null };
+    this.outfit = this.cache.acquire(key, f, { name, jerseyNum, teamColor, wordmark, trim });
+    const { parts, maps } = this.outfit;
     for (const [kind, geometry] of Object.entries(parts)) {
       const mat =
-        kind === 'rim' ? this.matRim : createPlayerCelMaterial(kind, maps[kind], kind === 'body' ? f.skin : 0xffffff);
+        kind === 'rim' ? this.matRim : createPlayerCelMaterial(kind, maps[kind] ?? null, kind === 'body' ? f.skin : 0xffffff);
       const mesh = new T.SkinnedMesh(geometry, mat);
       mesh.name = kind + 'Mesh';
       mesh.frustumCulled = false;
@@ -674,14 +701,10 @@ export class PlayerSkeleton3D {
   }
 
   clearMeshes() {
-    for (const m of this.meshes) {
-      m.removeFromParent();
-      m.geometry.dispose();
-    }
-    for (const m of this.materials) {
-      m.map?.dispose();
-      m.dispose();
-    }
+    for (const m of this.meshes) m.removeFromParent();
+    for (const m of this.materials) m.dispose();
+    if (this.outfit) this.outfit.refs--;
+    this.outfit = null;
     this.meshes.length = this.materials.length = 0;
   }
 
@@ -693,7 +716,7 @@ export class PlayerSkeleton3D {
       mat.userData.cel.uSil.value = on ? 1 : 0;
       mat.userData.cel.uSilRim.value.set(rimHex);
     }
-    this.matRim.color.set(on ? rimHex : this.awakened ? gold : ink);
+    this.matRim.color.set(on ? rimHex : this.sideColor);
   }
 
   setCinemaPose(o) {
@@ -1221,7 +1244,7 @@ export class PlayerSkeleton3D {
           ? 'L'
           : 'R'
         : this.baseHand);
-    this.matRim.color.set(this.silhouette ? this.silColor : this.awakened ? gold : ink);
+    this.matRim.color.set(this.silhouette ? this.silColor : this.sideColor);
     if (this.awakened && !this.silhouette) this.matRim.color.multiplyScalar(1 + 0.095 * sin(time * 9));
     for (const mat of this.materials) {
       mat.userData.cel.uSun.value.copy(sun);
@@ -1289,6 +1312,7 @@ export class PlayerSkeleton3D {
       this.mat.map?.dispose();
       this.mat.dispose();
     }
+    if (this.ownsCache) this.cache.trim(0);
     this.ownedGeometry?.dispose();
     this.matRim.dispose();
     this.skeleton.dispose();
@@ -1296,10 +1320,13 @@ export class PlayerSkeleton3D {
 }
 
 export class PlayerRigManager {
-  constructor(scene, gradient) {
+  constructor(scene, gradient, initial) {
+    this.cache = new OutfitCache();
+    const lineup = initial?.players;
+    const first = Array.isArray(lineup) ? lineup : [...(lineup?.home || []), ...(lineup?.away || [])];
     const geo = (this.geometry = assets ? null : uniformGeometry());
     this.players = Array.from({ length: 10 }, (_, i) => {
-      const p = new PlayerSkeleton3D(i, geo, gradient);
+      const p = new PlayerSkeleton3D(i, geo, gradient, this.cache, first[i]);
       scene.add(p.root);
       return p;
     });
@@ -1309,7 +1336,8 @@ export class PlayerRigManager {
       scene.add(mesh);
       return mesh;
     };
-    this.rings = batch(new T.RingGeometry(0.403, 0.465, 36), {});
+    this.rings = batch(new T.RingGeometry(0.43, 0.545, 48), { toneMapped: false });
+    this.highlights = batch(new T.RingGeometry(0.396, 0.432, 48), { color: paper, toneMapped: false });
     this.shadows = batch(new T.CircleGeometry(1, 20), {
       color: ink,
       transparent: true,
@@ -1332,7 +1360,9 @@ export class PlayerRigManager {
       const p = this.players[visitor ? a++ : h++];
       if (!p) continue;
       const team = visitor ? s.awayColor || s.awayTeam?.color : s.homeColor || s.homeTeam?.color;
-      p.sync({ ...r, teamColor: r.teamColor || team }, b, first, s.speed);
+      const info = visitor ? s.awayTeam : s.homeTeam;
+      p.sync({ ...r, teamColor: info?.primaryColor || team || r.teamColor,
+        secondaryColor: info?.secondaryColor || r.secondaryColor }, b, first, s.speed);
       if (p.hasBall) carrier = p;
     }
     return carrier;
@@ -1350,16 +1380,18 @@ export class PlayerRigManager {
       if (!p.root.visible) {
         stamp.scale.setScalar(0);
         stamp.updateMatrix();
+        this.highlights.setMatrixAt(i, stamp.matrix);
         rings.setMatrixAt(i, stamp.matrix);
         shadows.setMatrixAt(i, stamp.matrix);
         continue;
       }
       stamp.position.copy(temp);
       stamp.rotation.y = 0;
-      stamp.scale.setScalar(p.awakened || p.hasBall ? 1.13 + 0.08 * sin(9 * time) : 1);
+      stamp.scale.setScalar(p.hasBall ? 1.13 + 0.08 * sin(9 * time) : 1);
       stamp.updateMatrix();
       rings.setMatrixAt(i, stamp.matrix);
-      rings.setColorAt(i, p.awakened || p.hasBall ? gold : teamTint.set(p.teamColor));
+      this.highlights.setMatrixAt(i, stamp.matrix);
+      rings.setColorAt(i, p.hasBall ? gold : teamTint.set(p.sideColor));
       const d = 0.25 + 0.44 * p.jumpHeight;
       stamp.position.set(temp.x - d * sun.x, temp.y - 0.01, temp.z - d * sun.z);
       stamp.rotation.y = atan2(sun.x, sun.z);
@@ -1367,13 +1399,15 @@ export class PlayerRigManager {
       stamp.updateMatrix();
       shadows.setMatrixAt(i, stamp.matrix);
     }
+    this.highlights.instanceMatrix.needsUpdate = true;
     rings.instanceColor.needsUpdate = rings.instanceMatrix.needsUpdate = shadows.instanceMatrix.needsUpdate = true;
   }
 
   dispose() {
     for (const p of this.players) p.dispose();
+    this.cache.trim(0);
     this.geometry?.dispose();
-    for (const m of [this.rings, this.shadows]) {
+    for (const m of [this.rings, this.highlights, this.shadows]) {
       m.removeFromParent();
       m.geometry.dispose();
       m.material.dispose();

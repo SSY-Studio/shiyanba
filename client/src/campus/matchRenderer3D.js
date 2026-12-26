@@ -73,14 +73,14 @@ class MangaSpeedlinesOverlay {
   }
 }
 
-function buildPool() {
+function buildPool(initialSnapshot) {
   const renderer = new T.WebGLRenderer({ powerPreference:'high-performance', antialias:true });
   renderer.setPixelRatio(min(1.5,devicePixelRatio));
   renderer.shadowMap.enabled = renderer.info.autoReset = false;
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(46,1,.35,3400);
   const gradientMap = createToonGradientMap(), arena = createLnsyArena(scene,{ gradientMap });
   const pipe = new RisographPipeline({ renderer,scene,camera,arena });
-  const rigs = new PlayerRigManager(scene,gradientMap), speedlines = new MangaSpeedlinesOverlay();
+  const rigs = new PlayerRigManager(scene,gradientMap,initialSnapshot), speedlines = new MangaSpeedlinesOverlay();
   const hoops = ['stanchions','backboards','borders','rims','nets'].map(k=>arena.meshes[k]);
   const bases = hoops[0].instanceMatrix.array.slice();
   const fx = new T.Group();
@@ -190,14 +190,14 @@ export class MatchRenderer3D {
     };
   }
 
-  async init() {
+  async init(initialSnapshot) {
     if (this.p) return;
     const start = performance.now(), ticket = this.ticket = {};
     await preloadPlayerAssets();
     if (ticket!==this.ticket) return;
     const warm = !!_pool;
     _pool?.owner?.dispose();
-    const p = this.p = _pool ||= buildPool();
+    const p = this.p = _pool ||= buildPool(initialSnapshot);
     const { renderer,scene,pipe,rigs,speedlines,ball } = p;
     p.owner = this;
     p.director.setSoundMuted(this.soundMuted);
@@ -224,6 +224,7 @@ export class MatchRenderer3D {
     this.setCameraMode(this.cameraMode);
     this.setPlateMode(this.plateMode);
     this.setRisograph(this.risograph);
+    if (initialSnapshot) this.applySnapshot(initialSnapshot);
     if (!warm) {
       // Warm both output formats, including normally hidden effect batches.
       rigs.update(.1,0,this.venue,RISO_PLATES.dusk.sunDir,ball.position,1);
@@ -666,6 +667,7 @@ export class MatchRenderer3D {
       out.id = p.playerId;
       out.jerseyNum = p.jerseyNum;
       out.side = p.side;
+      out.sideColor = p.sideColor;
       out.hasBall = p.hasBall;
       out.headX = out.x;
       out.headY = out.y;

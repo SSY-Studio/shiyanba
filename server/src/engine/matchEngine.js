@@ -1,6 +1,6 @@
 import { randomUUID, randomInt } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, MATCH_RULES as rules, ULTIMATE_RULES }
+import { canonicalPlayerId, COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, MATCH_RULES as rules, ULTIMATE_RULES }
   from '../../../shared/basketball-constants.js';
 import { WS_SERVER_EVENTS as events, WS_CLIENT_COMMANDS as commands } from '../../../shared/protocol.js';
 import { team, roster, teamInfo, tactics, meta, fail, decode } from '../db/store.js';
@@ -55,33 +55,41 @@ function publicBall(b) {
     arcHeight:coord(b.arcHeight),progress:coord(b.progress)};
 }
 
-function gameRoster(db,club,side) {
-  const players=roster(db,club.id);
+function gameRoster(players,side) {
   const [ace,second]=players.slice(0,5).sort((a,b)=>b.ovr-a.ovr);
   // Materialize the complete set of properties once. Growing each roster row
   // in place leaves the physics loop with slow dictionary-backed lookups.
   return players.map((p,i) => ({ ...initPlayerBody({
-    ...p,...blankStats(),side,slot:i,x:-sign(side)*(2+i%5),y:0,z:((i%5)-2)*2.45,
-    facing:sign(side)*Math.PI/2,stamina:100-p.fatigue,xPts:0,
+    // A single field order keeps academy and signature players on the same
+    // fast path, without copying card metadata or career stats into physics.
+    id:p.id,teamId:p.teamId,nameCn:p.nameCn,nameEn:p.nameEn,jersey:p.jersey,pos:p.pos,
+    isStarter:p.isStarter,ovr:p.ovr,ratings:p.ratings,art:p.art,trait:p.trait,
+    heightCm:p.heightCm,weightKg:p.weightKg,visualProfileId:p.visualProfileId,
+    ultId:p.ultId,ultName:p.ultName,ultEn:p.ultEn,ultTrigger:p.ultTrigger,ultKind:p.ultKind,
+    ultTheme:p.ultTheme,ultArt:p.ultArt,...blankStats(),side,slot:i,x:-sign(side)*(2+i%5),y:0,z:((i%5)-2)*2.45,
+    facing:sign(side)*Math.PI/2,stamina:100-(p.fatigue ?? 0),xPts:0,
     fouledOut:false,mood:'normal',energy:p===ace?100:p===second && p.ovr>=90?80:45,misses:0,hot:0,
   }) }));
 }
 
 export class MatchEngine extends EventEmitter {
-  constructor({db,homeTeam,awayTeam,fixture=null,venueId,plateMode,speed=1,seed=randomInt(2**32),autoCoach=false}) {
+  constructor({db,homeTeam,awayTeam,isClassic=false,homePlayers,awayPlayers,
+    fixture=null,venueId,plateMode,speed=1,seed=randomInt(2**32),autoCoach=false}) {
     super();
     validateTactics({venueId,plateMode});
     if (!speeds.includes(speed)) fail('比赛速度只能为 0、1、2 或 4');
     this.db=db;
     this.matchId='match_'+randomUUID();
     this.fixture=fixture;
-    this.gameLabel=fixture?.gameLabel ?? `G${48+meta(db).day}`;
-    this.day=fixture?.day ?? meta(db).day;
+    this.isClassic=isClassic;
+    this.day=isClassic ? 0 : fixture?.day ?? meta(db).day;
+    this.gameLabel=isClassic ? 'CLASSIC' : fixture?.gameLabel ?? `G${48+this.day}`;
     this.venueId=venueId ?? fixture?.venueId ?? homeTeam.venueId;
     this.plateMode=plateMode ?? homeTeam.plateMode ?? LNSY_VENUES[this.venueId].defaultPlate;
     this.rand=seededRandom(seed);
     this.teams={home:homeTeam,away:awayTeam};
-    this.players=pair(side=>gameRoster(db,this.teams[side],side));
+    const drafted={home:homePlayers,away:awayPlayers};
+    this.players=pair(side=>gameRoster(isClassic ? drafted[side] : roster(db,this.teams[side].id),side));
     this.lineups=pair(side=>this.players[side].slice(0,5));
     this.benches=pair(side=>this.players[side].slice(5));
     this.bodies=[...this.lineups.home,...this.lineups.away];
@@ -161,7 +169,7 @@ export class MatchEngine extends EventEmitter {
     const tacticalMatchup=this.matchup(this.possession);
     const homeMatchup=this.possession==='home'?tacticalMatchup:this.matchup('home');
     return {
-      matchId:this.matchId,gameLabel:this.gameLabel,status:this.status,clock:this.clock,quarter:this.quarter,
+      matchId:this.matchId,isClassic:this.isClassic,gameLabel:this.gameLabel,status:this.status,clock:this.clock,quarter:this.quarter,
       shotClock:this.shotClock,speed:this.speed,score:{...this.score},quarterScores:pair(s=>[...this.quarterScores[s]]),
       possession:this.possession,ball:publicBall(this.ball),players:this.bodies.map(publicPlayer),
       playContext:playContext(this.play),contacts:this.contacts.slice(),
@@ -284,7 +292,7 @@ export class MatchEngine extends EventEmitter {
     }
   }
 
-  freeThrows(player,count,andOne=false) {
+  freeThrows(player,count,andOne=false,awardEnergy=true) {
     const pct=clamp(0.56+0.0038*player.ratings.sht-(1-getFatigueMultiplier(player.stamina))*0.08
       -(this.quarter>=4 && this.clock<20?0.035:0),0.45,0.96);
     let makes=0;
@@ -292,7 +300,7 @@ export class MatchEngine extends EventEmitter {
       player.fta++;
       this.advanced[player.side].xPts+=pct;
       player.xPts+=pct;
-      if (this.rand()<pct) { player.ftm++; makes++; this.points(player,1); }
+      if (this.rand()<pct) { player.ftm++; makes++; this.points(player,1,awardEnergy); }
     }
     this.log('foul',player.side,`${player.nameCn}${andOne?'打成加罚':'走上罚球线'}`,
       `${count} 罚 ${makes} 中`,player,andOne?'AND 1!':`${makes}/${count}`);
@@ -440,7 +448,7 @@ export class MatchEngine extends EventEmitter {
     this.emit(events.SHOT_EVENT,event);
     if (foul) {
       this.foul(d);
-      this.freeThrows(a,made?1:three?3:2,made);
+      this.freeThrows(a,made?1:three?3:2,made,!awakening);
     }
     if (blocked && awakening) {
       this.nextPossession(opp,{fast:true,outlet:ultimate.player,awakening});
@@ -690,15 +698,15 @@ export class MatchEngine extends EventEmitter {
         this.plateMode=data.plateMode;
         break;
       case commands.SUBSTITUTE: {
-        const out=this.lineups.home.find(a=>a.id===data.outPlayerId);
-        const into=this.benches.home.find(a=>a.id===data.inPlayerId);
+        const out=this.lineups.home.find(a=>a.id===canonicalPlayerId(data.outPlayerId));
+        const into=this.benches.home.find(a=>a.id===canonicalPlayerId(data.inPlayerId));
         if (!out || !into || into.fouledOut) fail('换人无效，请检查场上和替补名单');
         this.swap(out,into);
         this.refreshMatchup();
         break;
       }
       case commands.TRIGGER_SKILL:
-        triggerCoachAwaken(this,data.playerId);
+        triggerCoachAwaken(this,canonicalPlayerId(data.playerId));
         break;
       case commands.ULTIMATE_DONE:
         if (data.ultEventId && this.activeUltimate?.ultEventId!==data.ultEventId) return;
@@ -737,7 +745,12 @@ export class MatchEngine extends EventEmitter {
     if (this.completed) return this.final;
     this.checkDare(true);
     const report=buildReport(this);
-    saveResult(this.db,report,this.fixture);
+    if (this.isClassic) {
+      report.isClassic=true;
+      report.ultimates=this.ultHistory.slice();
+    } else {
+      saveResult(this.db,report,this.fixture);
+    }
     this.completed=true;
     this.speed=0;
     this.status='final';
@@ -774,7 +787,7 @@ export class MatchManager {
     validateTactics({venueId,plateMode});
     if (speed!==undefined && !speeds.includes(speed)) fail('比赛速度无效');
     if (!awayTeamId || awayTeamId===userTeamId) fail('请选择有效对手，或推进到下一个比赛日');
-    const active=[...this.games.values()].find(g=>!g.completed);
+    const active=[...this.games.values()].find(g=>!g.isClassic && !g.completed);
     if (active) {
       if (active.teams.away.id===awayTeamId) return active;
       fail('请先完成进行中的比赛',409);
@@ -788,16 +801,32 @@ export class MatchManager {
         scheduled.venueId : homeTeam.venueId),plateMode,speed});
     this.games.set(game.matchId,game);
     // Keep the last final available to a reconnecting spectator.
-    for (const [id,g] of this.games) if (g.completed && this.games.size>2) { g.dispose(); this.games.delete(id); }
+    const finals=[...this.games.values()].filter(g=>!g.isClassic && g.completed);
+    for (const old of finals.slice(0,-1)) this.remove(old.matchId);
+    return game.start();
+  }
+
+  startClassic({ room, homeTeam, awayTeam, homePlayers, awayPlayers, venueId, plateMode }) {
+    if (room.matchId) fail('本房间已开赛', 409);
+    const game = new MatchEngine({ isClassic: true, homeTeam, awayTeam, homePlayers, awayPlayers, venueId, plateMode });
+    this.games.set(game.matchId, game);
+    room.matchId = game.matchId;
     return game.start();
   }
 
   finishActive() {
-    for (const game of this.games.values()) if (!game.completed) game.simToEnd();
+    for (const game of this.games.values()) if (!game.isClassic && !game.completed) game.simToEnd();
   }
 
-  dispose() {
-    for (const game of this.games.values()) { game.emit('disposed'); game.dispose(); }
-    this.games.clear();
+  remove(id) {
+    const game = this.games.get(id);
+    if (!game) return;
+    game.emit('disposed');
+    game.dispose();
+    this.games.delete(id);
+  }
+
+  dispose({ careerOnly = false } = {}) {
+    for (const [id, game] of this.games) if (!careerOnly || !game.isClassic) this.remove(id);
   }
 }

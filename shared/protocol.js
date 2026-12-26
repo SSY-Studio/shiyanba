@@ -4,12 +4,26 @@
 
 // GET /api/roster, /api/scout/:teamId and /api/trade/market enrich every roster player with
 // ultId, ultName, ultEn, ultTrigger, ultKind, ultTheme, ultArt, ultDesc and visualProfileId.
-// art remains the original player portrait (nullable), independent of the ultimate cut-out.
+// The 24 signature players share card artwork across art and ultArt.
 export const API_ENDPOINTS = {
   // League & Season
   LEAGUE_STATE: '/api/league/state',              // GET -> { season, day, userTeamId, teams, standings, nextGame, news, recentMatches }
   LEAGUE_ADVANCE_DAY: '/api/league/advance',      // POST -> simulates AI games for the day, returns updated league state
   LEAGUE_RESET: '/api/league/reset',              // POST -> resets database to fresh season
+
+  CATALOG_24: '/api/catalog/24',                 // GET -> { players } with current Career ownership and ultimate
+
+  // Classic room snapshots: phase, seats, remaining pool, picks, currentSeat, aiPending,
+  // serverNow and pickDeadlineAt (Unix milliseconds). See docs/architecture.md.
+  CLASSIC_ROOMS: '/api/classic/rooms',                         // POST { opponentMode, autoPickMode, venueId?, plateMode? }
+  CLASSIC_ROOM: '/api/classic/rooms/:roomId',                   // GET
+  CLASSIC_RPS: '/api/classic/rooms/:roomId/rps',                // POST { choice, seat: 0 }
+  CLASSIC_CONFIG: '/api/classic/rooms/:roomId/config',          // POST { autoPickMode?, presetOrder? }
+  CLASSIC_PICK: '/api/classic/rooms/:roomId/pick',              // POST { playerId, seat: 0 } or { resolveTimeout: true }
+  CLASSIC_AI_STEP: '/api/classic/rooms/:roomId/ai-step',        // POST {}
+  CLASSIC_QUICK_DRAFT: '/api/classic/rooms/:roomId/quick-draft',// POST {}
+  CLASSIC_LINEUP: '/api/classic/rooms/:roomId/lineup',          // POST { starterIds, offensePlay?, defenseScheme?, intensity?, venueId?, plateMode? }
+  CLASSIC_START_MATCH: '/api/classic/rooms/:roomId/start-match',// POST {} -> { matchId, initialSnapshot }
 
   // Roster & Tactics
   ROSTER_GET: '/api/roster',                      // GET -> { team, starters, bench, tactics, salarySummary }
@@ -24,6 +38,7 @@ export const API_ENDPOINTS = {
   FREE_AGENT_SIGN: '/api/trade/sign-fa',          // POST { playerId, waivePlayerId? } -> { success, updatedRoster }
 
   // Live Match & Post-Game Broadcast Report
+  MATCHES_START: '/api/matches/start',           // POST alias for MATCH_START
   MATCH_START: '/api/match/start',                // POST { awayTeamId?, venueId?, plateMode?, speed? } -> { matchId, initialSnapshot }
   // GET includes scoreboard, mvp, tugStats, shots, timeline, rated boxScore and boxScoreBySide.
   // Also mirrors liveAnalytics fields at the root (except recentShots). Final winProb is 100/0.
