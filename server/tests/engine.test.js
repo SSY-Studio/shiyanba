@@ -5,7 +5,11 @@ import { mkdtempSync,rmSync,rmdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import WebSocket from 'ws';
-import { COURT_SIM, CBA_RULES, MATCH_RULES } from '../../shared/basketball-constants.js';
+import { COURT_SIM, CBA_RULES, MATCH_RULES, PHYSICS_SIM, PLAYER_ACTIONS, PLAY_PHASES,
+  CONTACT_KINDS } from '../../shared/basketball-constants.js';
+import { initPlayerBody, resolveCollisions, steerPlayer } from '../src/engine/physics.js';
+import { computePlayerRating } from '../src/engine/report.js';
+import { deflateRawSync } from 'node:zlib';
 import { WS_CLIENT_COMMANDS as cmd,WS_SERVER_EVENTS as evt } from '../../shared/protocol.js';
 import { createCourtBossServer } from '../src/app.js';
 import { openDatabase } from '../src/db/database.js';
@@ -63,7 +67,7 @@ function checkReport(report,count=20) {
   for (const m of tugStats) {
     assert.ok(m.label && m.a !== undefined && m.b !== undefined && m.fmt !== undefined);
   }
-  assert.ok(mvp.id && mvp.pts>0 && mvp.banner==='/assets/mvp-banner.jpg' && mvp.rtg>=4.5 && mvp.rtg<=9.9 && coachNotes.length);
+  assert.ok(mvp.id && mvp.pts>0 && mvp.banner==='/assets/mvp-banner.webp' && mvp.rtg>=4.5 && mvp.rtg<=9.9 && coachNotes.length);
   assert.ok(shots.length>=48 && timeline.length>=26);
   assert.ok(Array.isArray(boxScore) && boxScore.length===count);
   assert.equal(boxScoreBySide.home.length+boxScoreBySide.away.length,count);
@@ -126,7 +130,7 @@ test('SQLite seed is durable and contains exact Flow art, benches, payrolls and 
     ['周 岳',15,'PF',84,86,27,14.5,'gold','铁血篮板王','IRON GLASS CRASHER',['#0c5240','#18936a','#e2311f','#ffd34d']],
     ['雷 震',24,'C',89,90,28,24,'gold','禁区禁飞区','NO-FLY ZONE RIM',['#8a1920','#101a4d','#f3ae2b','#ffd34d']],
   ]);
-  for (const p of starters) assert.equal(p.art,`/assets/player-${p.pos.toLowerCase()}.png`);
+  for (const p of starters) assert.equal(p.art,`/assets/player-${p.pos.toLowerCase()}.webp`);
   assert.deepEqual(bench.map(p=>[p.nameCn,p.ovr,p.salary,p.art]),[
     ['苏默',79,6.8,null],['季衡',81,8.4,null],['韩硕',78,5.6,null],['许阳',77,3.4,null],['沈拓',80,7.8,null],
   ]);
@@ -134,7 +138,7 @@ test('SQLite seed is durable and contains exact Flow art, benches, payrolls and 
   const report=getMatchReport(db,'match_g48_seed');
   checkReport(report);
   assert.deepEqual([report.scoreboard.homeScore,report.scoreboard.awayScore,report.mvp.nameCn,
-    report.mvp.art,report.mvp.bannerArt],[108,101,'陆 燃','/assets/player-pg.png','/assets/mvp-banner.jpg']);
+    report.mvp.art,report.mvp.bannerArt],[108,101,'陆 燃','/assets/player-pg.webp','/assets/mvp-banner.webp']);
   db.prepare("UPDATE teams SET chemistry=77 WHERE id=?").run(user);
   const reopened=openDatabase({dbPath});
   try {
@@ -334,7 +338,7 @@ function connect(matchId) {
   return {ws,wait,send,frames};
 }
 
-test('live REST + 10 Hz WebSocket, coach commands, reconnection, final event and durable stats',async t=>{
+test('live REST + 15 Hz WebSocket, coach commands, reconnection, final event and durable stats',async t=>{
   await request('/match/start',{speed:3},400);
   await request('/match/start',{awayTeamId:user},400);
   const start=await request('/match/start',{speed:1});
@@ -343,6 +347,9 @@ test('live REST + 10 Hz WebSocket, coach commands, reconnection, final event and
   const live=connect(matchId);
   t.after(()=>live.ws.terminate());
   const first=await live.wait(evt.SNAPSHOT);
+  assert.match(live.ws.extensions,/permessage-deflate/);
+  assert.ok(first.playContext.stepLabel && Array.isArray(first.contacts));
+  checkAnalytics(first.liveAnalytics);
   assert.equal(first.players.length,10);
   assert.deepEqual([first.homeBench.length,first.awayBench.length],[5,5]);
   assert.deepEqual(first.score,{home:0,away:0});
@@ -424,12 +431,17 @@ function game(seed,speed=1) {
 
 test('fast-forward completes under 100 ms with the same game as 1x and 4x, including overtime',()=>{
   // This seed reaches the end of regulation in a tie.
-  const seed=72;
+  const seed=142;
   const fast=game(seed);
+  const frames=[];
+  fast.on(evt.SNAPSHOT,s=>frames.push(s));
   const start=performance.now();
   const final=fast.simToEnd();
   const duration=performance.now()-start;
   assert.ok(duration<100,'Fast-forward took '+duration+' ms');
+  assert.equal(frames.length,1);
+  assert.equal(frames[0].status,'final');
+  assert.deepEqual(frames[0].liveAnalytics,final.report.liveAnalytics);
   assert.ok(fast.quarter>4);
   checkReport(final.report);
   const states=new Set();
@@ -446,11 +458,12 @@ test('fast-forward completes under 100 ms with the same game as 1x and 4x, inclu
         assert.ok(Math.abs(p.x)<=13.5 && Math.abs(p.z)<=7 && p.y>=0 && p.energy<=100);
       }
     });
-    for (let ticks=0;!live.completed && ticks<11000;ticks++) live.tick();
+    for (let ticks=0;!live.completed && ticks<16500;ticks++) live.tick();
     assert.equal(live.status,'final');
     assert.deepEqual(live.score,fast.score);
     assert.deepEqual(live.shots,fast.shots);
     assert.deepEqual(live.quarterScores,fast.quarterScores);
+    assert.deepEqual(live.final.report.liveAnalytics,final.report.liveAnalytics);
     live.dispose();
   }
   assert.deepEqual([...states].sort(),['dribble','inbound','pass','rebound','shot']);
@@ -469,7 +482,7 @@ test('timeout adds 16 stamina, holds the clock and can resume without another ti
   assert.equal(g.timeouts.home,2);
   g.handleCommand({type:cmd.SET_SPEED,speed:2});
   g.tick();
-  assert.equal(g.clock,clock-0.2);
+  assert.equal(g.clock,Math.round((clock-2/15)*10)/10);
   g.dispose();
 });
 
@@ -634,4 +647,434 @@ test('inclusive salary limits, legal lowball rejection and directly executable G
   const within=evaluateTrade(db,offer);
   assert.equal(within.userPayrollAfter,140);
   assert.equal(within.legal,true);
+});
+
+function verifySeparation(players) {
+  for (let i=0;i<players.length;i++) {
+    const a=players[i];
+    assert.ok(Math.abs(a.x)<=13.5 && Math.abs(a.z)<=7);
+    for (let j=i+1;j<players.length;j++) {
+      const b=players[j];
+      assert.ok(Math.hypot(a.x-b.x,a.z-b.z)>=0.835,'Overlapping bodies '+a.id+' and '+b.id);
+    }
+  }
+}
+
+test('body profiles, arrival limits and ten coincident bodies pinned at each corner',()=>{
+  const body=(pos,weightKg,stamina=100)=>initPlayerBody({pos,weightKg,stamina,ratings:{def:82,ath:90}});
+  const guard=body('PG',82), center=body('C',115), tired=body('PG',82,30);
+  assert.equal(guard.radius,0.42);
+  assert.ok(center.mass>guard.mass && center.strength>guard.strength && center.strength<=100);
+  assert.equal(tired.maxSpeed,guard.maxSpeed*getFatigueMultiplier(30));
+  for (let i=0;i<60;i++) {
+    steerPlayer(guard,8,-5,'sprint');
+    assert.ok(Math.hypot(guard.vx,guard.vz)<=guard.maxSpeed+1e-9);
+    assert.ok(Math.hypot(guard.ax,guard.az)<=guard.maxAccel+1e-9);
+  }
+  assert.ok(Math.hypot(guard.x-8,guard.z+5)<0.01);
+  for (const x of [-13.5,13.5]) for (const z of [-7,7]) {
+    const pile=Array.from({length:10},(_,i)=>initPlayerBody({id:i,x,z,pos:i%2?'PG':'C'}));
+    resolveCollisions(pile);
+    verifySeparation(pile);
+  }
+  const pair=[body('C',115),body('C',115)];
+  pair[0].action='set_screen';
+  pair[1].x=0.6;
+  resolveCollisions(pair);
+  verifySeparation(pair);
+  assert.ok(Math.abs(pair[0].x)*2.5<pair[1].x-0.6);
+  pair[1].z=9;
+  resolveCollisions(pair);
+  assert.equal(pair[1].z,7);
+});
+
+test('15 Hz collision sweeps keep all pairs separated and emit bounded, expiring impacts',()=>{
+  const g=game(41);
+  assert.equal(PHYSICS_SIM.tickHz,15);
+  assert.equal(PHYSICS_SIM.tickIntervalMs,67);
+  assert.equal(g.remaining,2700);
+  const seen=new Map(), kinds=new Set();
+  let stagger=false, bumps=false, seals=false, screenCount=0;
+  while (!g.completed) {
+    g.advance();
+    verifySeparation(g.bodies);
+    assert.ok(g.contacts.length<=4);
+    for (const a of g.bodies) {
+      assert.ok(Math.hypot(a.vx,a.vz)<=a.maxSpeed+1e-8);
+      if (a.action==='screen_hit_stagger') stagger=true;
+      if (a.boxoutWins) seals=true;
+      if (!a.contactBump) continue;
+      const {dx,dz,kind,intensity}=a.contactBump;
+      assert.ok([dx,dz,intensity].every(Number.isFinite) && CONTACT_KINDS.includes(kind));
+      bumps=true;
+    }
+    for (const c of g.contacts) {
+      if (!seen.has(c.id)) {
+        seen.set(c.id,g.physicsTick);
+        kinds.add(c.kind);
+        assert.match(c.id,/^cnt_/);
+        assert.ok(c.actorId && c.targetId && c.actorId!==c.targetId && c.label);
+        assert.ok([c.x,c.y,c.z,c.intensity].every(Number.isFinite));
+        assert.ok(c.intensity>=0 && c.intensity<=1);
+        assert.equal(c.y,{screen:1.2,body_bump:1.15,boxout:1.1,block:2.8}[c.kind]);
+        if (c.kind==='screen') {
+          screenCount++;
+          const defender=g.bodies.find(a=>a.id===c.targetId);
+          assert.ok(defender.staggerTicks>=7 && defender.staggerTicks<=13);
+          assert.ok(g.play.screenHit);
+        }
+      }
+      assert.ok(g.physicsTick-seen.get(c.id)<7);
+    }
+  }
+  assert.deepEqual(kinds,new Set(['screen','boxout','body_bump','block']));
+  assert.ok(stagger && seals && bumps);
+  assert.equal(g.advanced.home.screenContacts+g.advanced.away.screenContacts,screenCount);
+  g.dispose();
+});
+
+test('the same drive can draw a charge or an and-one, and seals improve rebound odds',()=>{
+  for (const planted of [true,false]) {
+    const g=game(9), p=g.play, a=p.attack[0], d=p.defense[0];
+    Object.assign(p,{shooter:a,defender:d,dunk:false,turnover:false,reach:false});
+    Object.assign(a,{x:11,z:0,hasBall:true,action:'dribble_drive'});
+    Object.assign(d,{x:11.89,z:0,vx:planted?0:2.5});
+    resolveCollisions(g.bodies,g);
+    assert.equal(p.driveContact.planted,planted);
+    assert.equal(p.driveContact.defender,d);
+    assert.equal(g.contacts[0].kind,'body_bump');
+    // Hold the random roll fixed to isolate the defender's footing.
+    g.rand=()=>0;
+    g.release();
+    if (planted) {
+      assert.deepEqual([a.pf,a.tov,g.shots.length],[1,1,0]);
+      assert.ok(g.play.offTov);
+    } else {
+      assert.ok(p.released);
+      g.resolveShot();
+      assert.deepEqual([d.pf,a.pts,a.fga,a.ftm,a.fta],[1,3,1,1,1]);
+      assert.ok(g.shots[0].made && g.shots[0].foul);
+      assert.equal(g.advanced.home.xPts,p.xPts+0.56+0.0038*a.ratings.sht);
+    }
+    assert.equal(g.possession,'away');
+    g.dispose();
+  }
+  const g=game(9), big=g.play.defense[4];
+  g.play.carom={x:11,z:1};
+  function reboundShare(wins) {
+    big.boxoutWins=wins;
+    let caught=0;
+    for (let i=0;i<100;i++) {
+      g.play.reboundRoll=(i+0.5)/100;
+      if (g.pickRebounder()===big) caught++;
+    }
+    return caught;
+  }
+  assert.ok(reboundShare(1)>reboundShare(0));
+  g.dispose();
+});
+
+test('six play phases, 15 poses, hand changes, real handoffs and measured release distances',()=>{
+  const g=game(41), phases=new Set(), actions=new Set();
+  const expected=['idle_ready','jog','sprint','dribble_drive','crossover','set_screen','screen_hit_stagger',
+    'post_up','defensive_slide','closeout_contest','jump_shot','dunk','rebound_boxout','pass','celebrate'];
+  assert.deepEqual(PLAYER_ACTIONS,expected);
+  assert.deepEqual(PLAY_PHASES,['transition','setup','screen_action','read_react','finish','rebound_battle']);
+  const releases=[], events=[];
+  g.on(evt.SHOT_EVENT,s=>events.push(s));
+  let switched=false, normal=0, flight=null, lastPhase=0;
+  while (!g.completed) {
+    const play=g.play;
+    const oldHand=play.attack[play.carrier].ballHand;
+    g.advance();
+    const s=g.snapshot(), context=s.playContext;
+    const index=PLAY_PHASES.indexOf(context.phase);
+    assert.ok(index>=0 && context.stepLabel.length);
+    if (play===g.play) assert.ok(index>=lastPhase);
+    else flight=null;
+    lastPhase=index;
+    phases.add(context.phase);
+    for (const a of s.players) {
+      assert.ok(expected.includes(a.action));
+      assert.ok(a.ballHand==='L' || a.ballHand==='R');
+      actions.add(a.action);
+      if (a.action==='crossover' && a.ballHand!==oldHand) switched=true;
+    }
+    if (s.ball.state==='pass') {
+      const lane=context.passLane;
+      assert.ok(lane?.active && lane.fromId!==lane.toId);
+      assert.equal(s.ball.carrierId,null);
+      assert.ok(!s.players.some(a=>a.hasBall));
+      assert.equal(s.ball.fromX,lane.fromX);
+      assert.equal(s.ball.targetZ,lane.toZ);
+      assert.equal(s.players.find(a=>a.id===lane.fromId).action,'pass');
+      flight=lane;
+    } else if (s.ball.state==='dribble') {
+      const carrier=s.players.find(a=>a.hasBall);
+      assert.equal(carrier.id,s.ball.carrierId);
+      assert.ok(Math.abs(carrier.z-s.ball.z)>0.3);
+      if (flight) assert.equal(carrier.id,flight.toId);
+      flight=null;
+    }
+    if (s.ball.state==='shot' && s.ball.progress===0) {
+      const p=g.play;
+      assert.equal(p.attack[p.carrier],p.shooter);
+      if (!p.quick && !p.fast) {
+        normal++;
+        assert.ok(context.passCount>=2 && context.passCount<=4);
+      } else assert.ok(context.passCount<=1);
+      const nearest=Math.min(...p.defense.map(d=>Math.hypot(d.x-p.shooter.x,d.z-p.shooter.z)));
+      releases.push(Math.round(nearest*100)/100);
+      assert.equal(s.ball.fromX,s.players.find(a=>a.id===p.shooter.id).x);
+    }
+  }
+  assert.ok(switched && normal>80);
+  assert.deepEqual(phases,new Set(PLAY_PHASES));
+  assert.deepEqual(actions,new Set(expected));
+  assert.deepEqual(events,g.shots);
+  assert.deepEqual(events.map(s=>s.contestDist),releases);
+  g.dispose();
+});
+
+test('playbooks use a high post, an ace isolation, weak-side screens and an extra zone reversal',()=>{
+  const g=game(64);
+  for (const offense of ['horns_pnr','five_out','princeton','iso_clutch']) {
+    for (const scheme of ['zone_23','man_to_man','box_one','switch_all','full_press']) {
+      g.activeTactics.home.offensePlay=offense;
+      g.activeTactics.away.defenseScheme=scheme;
+      g.begin('home');
+      const p=g.play;
+      p.turnover=p.reach=false;
+      p.next=p.releaseAt;
+      assert.ok(p.passes.length>=(scheme==='zone_23'?3:2) && p.passes.length<=4);
+      if (scheme==='box_one') assert.equal(p.attack[p.lockSlot].id,p.analysis.lockedId);
+      if (offense==='iso_clutch') assert.equal(p.shooter,p.attack[p.ace]);
+      if (offense==='princeton') assert.ok(p.passes.some(pass=>pass.to===4));
+      if (offense==='five_out') assert.ok(p.screenSlot>=3 && p.cutSlot<3);
+      if (offense==='horns_pnr') assert.ok(p.screenSlot>=3 && p.handler===0);
+      let screen=false, post=false;
+      while (!p.released && g.play===p) {
+        g.advance();
+        if (p.screenActive) screen=true;
+        if (p.attack[4].action==='post_up') post=true;
+      }
+      if (offense==='princeton') assert.ok(post);
+      if (screen && scheme==='switch_all') assert.ok(p.switched);
+    }
+  }
+  g.dispose();
+});
+
+test('coach changes retarget the box-one chaser and preserve passes already in flight',()=>{
+  const g=game(9);
+  g.activeTactics.away.defenseScheme='box_one';
+  const center=g.lineups.home[4];
+  center.pts=20;
+  g.begin('home');
+  assert.equal(g.play.lockSlot,4);
+  g.handleCommand({type:cmd.SUBSTITUTE,outPlayerId:center.id,inPlayerId:g.benches.home[4].id});
+  assert.equal(g.play.lockSlot,0);
+  assert.equal(g.play.analysis.lockedId,g.lineups.home[0].id);
+  g.handleCommand({type:cmd.SET_TACTICS,offensePlay:'princeton'});
+  assert.equal(g.snapshot().playContext.offensePlay,'princeton');
+  while (!g.play.pass && g.play.age<20) g.advance();
+  const lane=g.snapshot().playContext.passLane;
+  assert.ok(lane?.active);
+  g.handleCommand({type:cmd.SET_TACTICS,offensePlay:'iso_clutch'});
+  assert.deepEqual(g.snapshot().playContext.passLane,lane);
+  for (let i=0;i<4;i++) g.advance();
+  assert.equal(g.ball.carrierId,lane.toId);
+  g.begin('away');
+  g.play.switched=true;
+  g.handleCommand({type:cmd.SET_TACTICS,defenseScheme:'box_one'});
+  assert.equal(g.play.switched,false);
+  assert.equal(g.play.attack[g.play.lockSlot].id,g.play.analysis.lockedId);
+  g.advance();
+  g.dispose();
+});
+
+function checkRatings(players) {
+  for (const p of players) {
+    assert.ok(p.rating>=4.5 && p.rating<=9.9);
+    assert.equal(p.rtg,p.rating);
+    assert.equal(p.ratingTier,p.rating>=8.5?'S':p.rating>=7.5?'A':p.rating>=6.5?'B':'C');
+  }
+}
+
+function checkAnalytics(a,finished=false) {
+  assert.ok(Math.abs(a.winProb.home+a.winProb.away-100)<1e-8);
+  for (const side of ['home','away']) {
+    assert.ok(a.winProb[side]>=0 && a.winProb[side]<=100);
+    const zones=Object.values(a.attackZones[side]);
+    assert.ok(zones.every(n=>Number.isInteger(n) && n>=0));
+    assert.equal(zones.reduce((x,y)=>x+y),100);
+    const advanced=a.advanced[side];
+    assert.equal(a.xPts[side],advanced.xPts);
+    for (const key of ['xPts','efgPct','tsPct','paintPts','fastbreakPts','secondChancePts','ptsOffTov',
+      'benchPts','screenContacts','contests','biggestLead']) {
+      assert.ok(Number.isFinite(advanced[key]) && advanced[key]>=0,key);
+    }
+    if (finished) assert.ok(a.xPts[side]>0 && advanced.contests>0);
+  }
+  assert.ok(Number.isInteger(a.leadChanges) && Number.isInteger(a.ties));
+  const edge=a.tacticalEdge;
+  assert.ok(edge.label && edge.homePlay && edge.awayScheme && edge.homePlayCn && edge.awaySchemeCn && edge.summaryCn);
+  assert.equal(edge.deltaPct,{counter:7.5,neutral:0,countered:-7.5}[edge.advantage]);
+  if (finished) {
+    assert.equal(a.recentShots.length,24);
+    assert.ok(a.momentumSeries.length>=72 && a.momentumSeries.length<=90);
+    assert.ok(a.momentumSeries.some(p=>p.icon));
+  }
+  for (const [i,p] of a.momentumSeries.entries()) {
+    assert.ok(p.val>=-100 && p.val<=100 && p.quarter>=1);
+    assert.equal(p.tSec%10,0);
+    if (i) assert.equal(p.tSec-a.momentumSeries[i-1].tSec,10);
+    if (p.icon) assert.ok(['3pt','dunk','run','timeout','foul'].includes(p.icon));
+  }
+}
+
+test('live ratings, expected points, momentum and channels survive REST for new games and G48',async()=>{
+  assert.equal(computePlayerRating({}),6.5);
+  assert.equal(computePlayerRating({pts:80}),9.9);
+  assert.equal(computePlayerRating({tov:18,pf:5}),4.5);
+  assert.ok(computePlayerRating({pts:14,xPts:8})>computePlayerRating({pts:14,xPts:20}));
+  const g=game(41);
+  const tip=g.snapshot();
+  checkAnalytics(tip.liveAnalytics);
+  for (const group of [tip.players,tip.homeBench,tip.awayBench]) {
+    checkRatings(group);
+    assert.ok(group.every(p=>p.rating===6.5));
+  }
+  for (const side of ['home','away']) {
+    assert.deepEqual(tip.liveAnalytics.attackZones[side],{left:33,middle:34,right:33});
+  }
+  for (let i=0;i<1800;i++) g.advance();
+  const live=g.snapshot();
+  checkAnalytics(live.liveAnalytics);
+  for (const group of [live.players,live.homeBench,live.awayBench]) checkRatings(group);
+  assert.ok(live.players.some(p=>p.rating!==6.5));
+  const final=g.simToEnd();
+  for (const id of [final.reportId,'match_g48_seed']) {
+    const report=await request('/match/'+id+'/report');
+    const a=report.liveAnalytics;
+    checkAnalytics(a,true);
+    assert.equal(a.winProb[report.scoreboard.winnerSide],100);
+    for (const key of ['xPts','winProb','momentumSeries','attackZones','advanced','leadChanges','ties','tacticalEdge']) {
+      assert.deepEqual(report[key],a[key]);
+    }
+    checkRatings(report.boxScore);
+    for (const side of ['home','away']) {
+      checkRatings(report.boxScoreBySide[side]);
+      const stats=report[side+'Stats'], advanced=a.advanced[side];
+      assert.equal(advanced.benchPts,report.boxScoreBySide[side].reduce((n,p)=>n+(p.isStarter?0:p.pts),0));
+      assert.equal(advanced.efgPct,Math.round((stats.fgm+stats.tpm*0.5)*1000/stats.fga)/10);
+      assert.equal(advanced.tsPct,Math.round(stats.pts*1000/(2*(stats.fga+0.44*stats.fta)))/10);
+      if (id===final.reportId) {
+        const fga=report.shots.filter(s=>s.side===side && s.countsAsAttempt).reduce((n,s)=>n+s.xPts,0);
+        assert.ok(advanced.xPts>=fga+0.45*stats.fta-0.01 && advanced.xPts<=fga+0.96*stats.fta+0.01);
+        assert.equal(advanced.contests,report.shots.filter(s=>s.side!==side && (s.blocked || s.contestDist<=1.8)).length);
+      }
+    }
+    if (id==='match_g48_seed') {
+      assert.equal(report.shots.length,48);
+      assert.equal(a.momentumSeries.length,72);
+      assert.deepEqual(new Set(a.momentumSeries.map(p=>p.quarter)),new Set([1,2,3,4]));
+    } else assert.deepEqual(a,g.snapshot().liveAnalytics);
+    for (const s of [...report.shots,...a.recentShots]) {
+      assert.ok(s.xPts>0 && s.xPts<=2.82 && s.contestDist>=0.83);
+      assert.ok(['left','middle','right'].includes(s.lane));
+      assert.equal(typeof s.openCatch,'boolean');
+      assert.ok(!s.openCatch || s.contestDist>=1.7);
+      assert.equal(typeof s.isDunk,'boolean');
+    }
+    for (const [i,s] of a.recentShots.entries()) {
+      const original=report.shots.at(i-24);
+      for (const key of ['xPts','contestDist','lane','openCatch','zone','made','points','x','z','courtX','courtZ',
+        'side','playerId','playerName','jersey','quarter','clock','isDunk']) assert.equal(s[key],original[key]);
+    }
+  }
+  g.dispose();
+});
+
+test('scoring counts ties across changes of leader, bench, second chances and turnovers',()=>{
+  const g=game(9);
+  const home=g.lineups.home[0], away=g.lineups.away[0], reserve=g.benches.home[0];
+  g.points(home,2);
+  g.points(away,2);
+  g.points(away,1);
+  g.points(home,1);
+  g.points(home,1);
+  assert.equal(g.ties,2);
+  assert.equal(g.leadChanges,2);
+  assert.equal(g.advanced.home.biggestLead,2);
+  assert.equal(g.advanced.away.biggestLead,1);
+  g.swap(home,reserve);
+  g.play.rebounder=reserve;
+  g.rebound();
+  g.points(reserve,2);
+  assert.equal(g.advanced.home.secondChancePts,2);
+  assert.equal(g.advanced.home.benchPts,2);
+  g.play.turnover=true;
+  g.play.steal=true;
+  g.release();
+  g.points(away,3);
+  assert.equal(g.advanced.away.ptsOffTov,3);
+  assert.equal(g.advanced.away.secondChancePts,0);
+  g.dispose();
+});
+
+test('late regulation and OT snapshots stay compact in JSON and compressed WebSocket frames',()=>{
+  const g=game(142);
+  const fast=game(142);
+  const start=performance.now();
+  fast.simToEnd();
+  const elapsed=performance.now()-start;
+  assert.ok(elapsed<120,'Full game with overtime took '+elapsed+' ms');
+  const periods=new Set();
+  while (!g.completed) {
+    g.advance();
+    if (g.quarter<4 || g.clock>40 || g.physicsTick%13) continue;
+    periods.add(g.quarter);
+    const s=g.snapshot(), json=JSON.stringify(s);
+    assert.ok(json.length<28000 && Buffer.byteLength(json)<28000);
+    assert.ok(deflateRawSync(JSON.stringify({type:evt.SNAPSHOT,payload:s}),{level:1}).length<24*1024);
+    for (const a of s.players) for (const key of ['x','y','z','vx','vz','facing']) {
+      assert.equal(Math.round(a[key]*1000)/1000,a[key]);
+    }
+    for (const key of ['x','y','z','fromX','fromZ','targetX','targetZ','arcHeight','progress']) {
+      assert.equal(Math.round(s.ball[key]*1000)/1000,s.ball[key]);
+    }
+  }
+  assert.ok(periods.has(4) && periods.has(5));
+  assert.deepEqual(g.shots,fast.shots);
+  assert.deepEqual(g.score,fast.score);
+  assert.deepEqual(g.quarterScores,fast.quarterScores);
+  fast.dispose();
+  g.dispose();
+});
+
+test('startup upgrades only legacy artwork and the missing G48 analytics, once, after roster changes',()=>{
+  const fresh=game(5).simToEnd().report;
+  const original=getMatchReport(db,'match_g48_seed');
+  const old={...fresh,example:'/assets/demo.jpg',external:'https://example.org/image.png',note:'draft.jpg'};
+  const write=db.prepare('UPDATE matches SET report_json=? WHERE id=?');
+  write.run(JSON.stringify(old),fresh.matchId);
+  write.run('{}','match_g48_seed');
+  db.prepare("UPDATE players SET art='/assets/player-pg.png',team_id=NULL,lineup_slot=NULL,is_starter=0 WHERE id=?").run(user+'_1');
+  db.prepare('UPDATE teams SET chemistry=73 WHERE id=?').run(user);
+  const before=db.prepare('SELECT * FROM teams ORDER BY id').all();
+  const beforeMatches=db.prepare('SELECT id,created_at,home_score,away_score FROM matches ORDER BY id').all();
+  for (let i=0;i<2;i++) {
+    const reopened=openDatabase({dbPath});
+    try {
+      assert.deepEqual(reopened.prepare('SELECT * FROM teams ORDER BY id').all(),before);
+      assert.deepEqual(reopened.prepare('SELECT id,created_at,home_score,away_score FROM matches ORDER BY id').all(),beforeMatches);
+      assert.deepEqual(getMatchReport(reopened,'match_g48_seed'),original);
+      assert.deepEqual(getMatchReport(reopened,fresh.matchId),{...old,example:'/assets/demo.webp'});
+      const row=reopened.prepare('SELECT art,team_id FROM players WHERE id=?').get(user+'_1');
+      assert.equal(row.art,'/assets/player-pg.webp');
+      assert.equal(row.team_id,null);
+      if (i) assert.equal(reopened.prepare('SELECT total_changes() n').get().n,0);
+    } finally { reopened.close(); }
+  }
 });

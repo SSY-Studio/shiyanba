@@ -1,6 +1,7 @@
 import { POSITIONS } from '../../../shared/basketball-constants.js';
-import { insert, news, roster, team, transaction } from './store.js';
-import { seedPreviousGame } from './seedReport.js';
+import { decode, insert, news, team, transaction } from './store.js';
+import { buildPreviousGame } from './seedReport.js';
+import { insertReport } from '../engine/report.js';
 
 const clubs = [
   ['crimson_flame','赤焰飓风','CRIMSON FLAME','赤焰','FLM','沈阳','林战','LIN ZHAN',
@@ -119,7 +120,7 @@ function addPlayer(db, club, i, data) {
     salary, contract_years: 1+(i+club)%4,
     tier: tier ?? (ovr>=91?'prismatic':ovr>=84?'gold':ovr>=78?'silver':'bronze'),
     trait: trait ?? defaultTrait, trait_en: skill ?? defaultEn, trait_desc: club===0?flameDescriptions[i]:description,
-    art: club===0 && starter ? `/assets/player-${pos.toLowerCase()}.png` : null,
+    art: club===0 && starter ? `/assets/player-${pos.toLowerCase()}.webp` : null,
     shards_json: json(shards ?? [primary ?? '#33415f',secondary ?? '#ffd34d',accent ?? '#18936a','#fbf0d9']),
     ratings_json: json({ sht,fin,ply,def,ath }),
     tendencies_json: json({ driveVsShoot: (fin-sht)*4, passVsIso: (ply-80)*4, gambleVsStay: (ath-def)*3,
@@ -147,6 +148,20 @@ function schedule(db) {
     }
     ring.splice(1,0,ring.pop());
   }
+}
+
+// Read the original G48 participants by immutable ID even if they were traded,
+// waived or moved to a different lineup slot after the season began.
+export function previousGame(db) {
+  const read = db.prepare('SELECT * FROM players WHERE id=?');
+  function context(club) {
+    const id = club[0];
+    const players = Array.from({length:10}, (_, i) => ({
+      ...decode(read.get(`${id}_${i+1}`)), teamId:id, isStarter:i<5,
+    }));
+    return { team:{ ...team(db,id), offensePlay:club[15], defenseScheme:club[16], intensity:3, chemistry:club[19] }, players };
+  }
+  return buildPreviousGame(context(clubs[0]),context(clubs[2]));
 }
 
 export function seedLeague(db) {
@@ -179,8 +194,7 @@ export function seedLeague(db) {
     });
     agents.forEach(([cn,en,ovr,salary],i) => addPlayer(db,8,i,[cn,en,i+35,ovr,ovr+i%4,23+i,salary]));
     schedule(db);
-    const context = id => ({ team:team(db,id), players:roster(db,id) });
-    seedPreviousGame(db, context('crimson_flame'), context('bay_thunder'));
+    insertReport(db,previousGame(db));
     const feed = [
       ['试训','俞舟完成试训，第二阵容有了新选择','俞舟在半场对抗里连续三次找到底角空位，他的报价正好落在 650 万美元特例范围内。',0],
       ['流言','北境开始听取后场报价','猛犸希望用到期合同换来一名年轻控卫，能拉开空间的射手也在考察名单上。',5],

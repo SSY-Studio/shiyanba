@@ -217,3 +217,24 @@ export const CBA_RULES = {
   minRosterSize: 8,
   maxRosterSize: 15,
 };
+
+// Fixed-step simulation. Coordinates are metres, velocities are metres per second.
+export const PHYSICS_SIM = {
+  tickHz: 15,
+  tickIntervalMs: Math.round(1000 / 15),
+  playerRadius: 0.42,
+  limitX: COURT_SIM.halfLength - 0.5,
+  limitZ: COURT_SIM.halfWidth - 0.5,
+  separationPasses: 4,
+  contactTicks: 7,
+  maxContacts: 4,
+};
+
+export const PLAYER_ACTIONS = [
+  'idle_ready', 'jog', 'sprint', 'dribble_drive', 'crossover', 'set_screen',
+  'screen_hit_stagger', 'post_up', 'defensive_slide', 'closeout_contest',
+  'jump_shot', 'dunk', 'rebound_boxout', 'pass', 'celebrate',
+];
+
+export const PLAY_PHASES = ['transition', 'setup', 'screen_action', 'read_react', 'finish', 'rebound_battle'];
+export const CONTACT_KINDS = ['screen', 'body_bump', 'boxout', 'block'];

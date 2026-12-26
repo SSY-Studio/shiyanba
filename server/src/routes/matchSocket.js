@@ -2,7 +2,10 @@ import { WebSocketServer,WebSocket } from 'ws';
 import { WS_SERVER_EVENTS as events } from '../../../shared/protocol.js';
 
 export function matchSockets(server,manager) {
-  const wss=new WebSocketServer({ noServer:true,maxPayload:64*1024 });
+  const wss=new WebSocketServer({
+    noServer:true,maxPayload:64*1024,
+    perMessageDeflate:{serverNoContextTakeover:true,threshold:1024,zlibDeflateOptions:{level:1}},
+  });
   server.on('upgrade',(request,socket,head)=>{
     const route=/^\/ws\/match\/([a-zA-Z0-9_-]+)(?:\?.*)?$/.exec(request.url);
     const game=route && manager.get(route[1]);

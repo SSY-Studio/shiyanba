@@ -22,18 +22,32 @@ export const API_ENDPOINTS = {
 
   // Live Match & Post-Game Broadcast Report
   MATCH_START: '/api/match/start',                // POST { awayTeamId?, venueId?, plateMode?, speed? } -> { matchId, initialSnapshot }
-  MATCH_REPORT: '/api/match/:matchId/report',     // GET -> full Broadcast Analytics payload (scoreboard, mvp, tugStats, shots, timeline, boxScore)
+  // GET includes scoreboard, mvp, tugStats, shots, timeline, rated boxScore and boxScoreBySide.
+  // Also mirrors liveAnalytics fields at the root (except recentShots). Final winProb is 100/0.
+  MATCH_REPORT: '/api/match/:matchId/report',
   MATCH_LIST: '/api/match/history',               // GET -> recent completed matches
 };
 
 // WebSocket URL: ws://<host>/ws/match/:matchId
+// match:snapshot runs at 15 Hz. Positions and velocities use metres and seconds.
+// playContext includes phase (PLAY_PHASES), stepLabel, offensePlay, defenseScheme, passCount,
+// screenActive (screenerId, screenerName, x, z, targetId, hit) and passLane (fromId, toId,
+// fromX, fromZ, toX, toZ, active). Both overlays are nullable.
+// contacts holds up to four recent impacts. Deduplicate by id for 7 ticks. Each has kind,
+// x, y, z, intensity, label, actorId, targetId and side. Players have ballHand (L/R),
+// nullable contactBump (dx, dz, kind, intensity), rating/rtg (4.5–9.9) and ratingTier (S/A/B/C).
+// The 15 on-court actions are idle_ready, jog, sprint, dribble_drive, crossover, set_screen,
+// screen_hit_stagger, post_up, defensive_slide, closeout_contest, jump_shot, dunk,
+// rebound_boxout, pass and celebrate. Both benches also include ratings.
+// liveAnalytics includes xPts, winProb, momentumSeries (10 s buckets), attackZones,
+// advanced, leadChanges, ties, recentShots (last 24) and tacticalEdge.
 // Server -> Client frame types:
 export const WS_SERVER_EVENTS = {
-  SNAPSHOT: 'match:snapshot',       // 10Hz real-time state: { matchId, status, clock, quarter, shotClock, score, possession, ball, players[10], homeStats, awayStats, teamFouls, timeouts, momentum, activeTactics, venueId, plateMode }
+  SNAPSHOT: 'match:snapshot',       // 15Hz real-time state: { matchId, status, clock, quarter, shotClock, score, possession, ball, players[10], homeStats, awayStats, teamFouls, timeouts, momentum, activeTactics, venueId, plateMode, playContext, contacts, liveAnalytics }
   CALLOUT: 'match:callout',         // 3-tier narrative callout + world-space pop/speech: { id, category, headline, detail, side, popText?, popColor?, worldPos?: [x,y,z], speech?: { playerId, text } }
   CUTIN: 'match:cutin',             // Dramatic skill/tactic cut-in banner: { playerId, playerName, jerseyNum, side, skillName, skillEn, desc, art? }
   DARE_OFFER: 'match:dare_offer',   // Clutch timeout dare challenge with burning fuse: { dareId, clock, title, description, durationSec, rewardText, riskText }
-  SHOT_EVENT: 'match:shot_event',   // Shot made/missed + rim VFX trigger: { playerId, side, made, points, zone, courtX, courtZ, swish, buzzerBeater }
+  SHOT_EVENT: 'match:shot_event',   // Shot + rim VFX: { playerId, side, made, points, zone, courtX, courtZ, swish, buzzerBeater, xPts, contestDist, openCatch, lane }
   FINAL: 'match:final',             // Match finished + full Broadcast Analytics reportId
 };
 

@@ -1,4 +1,5 @@
 import { teamInfo, insert, news, transaction } from '../db/store.js';
+import { liveAnalytics } from './analytics.js';
 
 export const statKeys = ['pts','reb','oreb','dreb','ast','stl','blk','tov','pf','fgm','fga','tpm','tpa',
   'ftm','fta','paintPts','fastbreakPts','min'];
@@ -24,18 +25,25 @@ function formatQuarterClock(quarter, clock) {
   return `${qLabel} ${m}:${s}`;
 }
 
+export function computePlayerRating({ pts=0, reb=0, ast=0, stl=0, blk=0, fgm=0, fga=0,
+  ftm=0, fta=0, tov=0, pf=0, xPts=0 }) {
+  const impact = pts + 0.92*reb + 1.4*ast + 2.1*stl + 1.8*blk - 1.15*(fga-fgm)
+    - 0.8*(fta-ftm) - 1.8*tov - 0.65*pf + 0.42*(pts-xPts);
+  return Math.min(9.9, Math.max(4.5, Math.round((6.5 + impact * 0.079) * 10) / 10));
+}
+
+export const ratingTier = rating => rating>=8.5?'S':rating>=7.5?'A':rating>=6.5?'B':'C';
+
 function boxRow(p, side) {
   const { id,nameCn,nameEn,teamId,jersey,pos,art,trait,ovr,isStarter } = p;
   const stats = Object.fromEntries(statKeys.map(k => [k,p[k] ?? 0]));
   stats.min = Math.round(stats.min*10)/10;
-  const performance = p.pts + 1.2*p.reb + 1.55*p.ast + 2*(p.stl+p.blk)
-    - 0.82*(p.fga-p.fgm) - 0.6*(p.fta-p.ftm) - 1.4*p.tov - 0.3*p.pf;
-  const rating = Math.min(9.9, Math.max(4.5, Math.round((5.8 + performance * 0.115) * 10) / 10));
+  const rating = computePlayerRating(p);
   return {
     id, playerId:id, side, name:`#${jersey} ${nameCn}`, nameCn, playerName:nameCn, nameEn, teamId,
     jersey, num:jersey, jerseyNum:jersey, pos, art, trait, ovr, isStarter,
     ...stats, fg:`${stats.fgm}/${stats.fga}`, rtg:rating, rating, mvp:false,
-    ratingTier: rating>=8.5?'S':rating>=7.5?'A':rating>=6.5?'B':'C',
+    ratingTier:ratingTier(rating), xPts:Math.round(p.xPts * 100) / 100,
   };
 }
 
@@ -75,19 +83,27 @@ function normalizeTimeline(timeline) {
   });
 }
 
-export function buildReport({ matchId,gameLabel,day,venueId,plateMode,teams,players,quarterScores,shots,timeline }) {
+function mvpScore(p) {
+  return Math.round(p.rating * 10) + Math.min(18, p.pts * 0.35 + p.ast * 0.4 + p.reb * 0.25);
+}
+
+export function buildReport(game) {
+  const { matchId,gameLabel,day,venueId,plateMode,teams,players,quarterScores,shots,timeline } = game;
   const homeTeam = teamInfo(teams.home), awayTeam = teamInfo(teams.away);
   const homeStats = teamStats(players.home), awayStats = teamStats(players.away);
   const homeScore = homeStats.pts, awayScore = awayStats.pts;
   const winnerSide = homeScore>awayScore ? 'home':'away';
   const boxScoreBySide = Object.fromEntries(sides.map(side => [side,players[side].map(p => boxRow(p,side))]));
-  const [star] = [...boxScoreBySide[winnerSide]].sort((a,b) => b.rating-a.rating || b.pts-a.pts || b.ast-a.ast);
+  const winners = boxScoreBySide[winnerSide];
+  const regulars = winners.filter(p => p.min >= 12);
+  const [star] = (regulars.length ? regulars : winners).toSorted((a,b) =>
+    mvpScore(b)-mvpScore(a) || b.pts-a.pts || b.ast-a.ast);
   if (star) star.mvp = true;
   const boxScore = [...boxScoreBySide.home, ...boxScoreBySide.away];
   const mvp = {
     ...star,
-    banner:'/assets/mvp-banner.jpg',
-    bannerArt:'/assets/mvp-banner.jpg',
+    banner:'/assets/mvp-banner.webp',
+    bannerArt:'/assets/mvp-banner.webp',
     headline:`${star.name} · 轰下 ${star.pts} 分 ${star.reb} 篮板 ${star.ast} 助攻`,
     subline:`${star.reb} REB · ${star.ast} AST · ${star.stl} STL · ${star.blk} BLK · RATING ${star.rtg.toFixed(1)}`,
   };
@@ -106,7 +122,10 @@ export function buildReport({ matchId,gameLabel,day,venueId,plateMode,teams,play
     `两队前场篮板 ${homeStats.oreb} 比 ${awayStats.oreb}，${edge===0?'卡位势均力敌':teams[edge>0?'home':'away'].shortCn+'多抢到 '+Math.abs(edge)+' 次二次进攻机会'}。`,
     `${homeTeam.shortCn}送出 ${homeStats.ast} 次助攻，出现 ${homeStats.tov} 次失误。${homeStats.tov>14?'下场减少横跨半场的长传，给持球人多留一个接应点。':'保持弱侧接应，继续用传切寻找空位。'}`,
   ];
+  const analytics = liveAnalytics(game,homeStats,awayStats,game.matchup('home'),true);
+  const { xPts,winProb,momentumSeries,attackZones,advanced,leadChanges,ties,tacticalEdge } = analytics;
   return { matchId,gameLabel,day,venueId,plateMode,scoreboard,mvp,homeStats,awayStats,
+    liveAnalytics:analytics,xPts,winProb,momentumSeries,attackZones,advanced,leadChanges,ties,tacticalEdge,
     tugStats:metrics(homeStats,awayStats),shots,timeline:normalizeTimeline(timeline),boxScore,boxScoreBySide,coachNotes };
 }
 

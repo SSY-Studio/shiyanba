@@ -5,13 +5,17 @@ import { COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_L
 import { WS_SERVER_EVENTS as events, WS_CLIENT_COMMANDS as commands } from '../../../shared/protocol.js';
 import { team, roster, teamInfo, tactics, meta, fail, decode } from '../db/store.js';
 import { getFatigueMultiplier, getFoulTroubleMultiplier, analyze, clamp, validateTactics } from './tacticsMath.js';
-import { blankStats, teamStats, buildReport, saveResult, sides, other } from './report.js';
-import { shotLocation, planMovement, animateCourt } from './court.js';
+import { blankStats, teamStats, buildReport, saveResult, sides, other, computePlayerRating, ratingTier } from './report.js';
+import { shotLocation, planMovement, animateCourt, updateBall, playContext, releaseSpot, nearestDefender } from './court.js';
+import { TICK_HZ, TICK_INTERVAL_MS, initPlayerBody, emitContact } from './physics.js';
+import { initAnalytics, laneFor, shotQuality, trackShot, trackLead, samplePressure, liveAnalytics } from './analytics.js';
 
 const pair = fn => ({home:fn('home'),away:fn('away')});
 const sign = side => side==='home'?1:-1;
 const speeds = [0,1,2,4];
 const round = v => Math.round(v*10)/10;
+const coord = n => Math.round(n*1000)/1000;
+const hundredths = n => Math.round(n*100)/100;
 const boost = (p,n) => { p.energy=Math.min(100,p.energy+n); };
 const recover = (p,n) => { p.stamina=Math.min(100,p.stamina+n); };
 
@@ -29,22 +33,39 @@ function choose(players,weight,rand) {
   return players.find((_,i)=>(n-=weights[i])<=0) ?? players.at(-1);
 }
 
+function halfCourtShooter(offense,attack,ace,three,selected) {
+  if (offense==='iso_clutch') return ace;
+  if (offense==='princeton' && !three) return attack[2];
+  return selected;
+}
+
 function publicPlayer(p) {
   const { id,side,teamId,nameCn,nameEn,jersey,pos,slot,ovr,x,y,z,vx,vz,facing,action,hasBall,
     fouledOut,mood,energy,pts,reb,oreb,dreb,ast,stl,blk,tov,pf,fgm,fga,tpm,tpa,ftm,fta,art,trait }=p;
-  return { id,side,teamId,nameCn,nameEn,jersey,num:jersey,jerseyNum:jersey,pos,slot,ovr,x,y,z,vx,vz,facing,action,hasBall,
+  const rating=computePlayerRating(p);
+  return { id,side,teamId,nameCn,nameEn,jersey,num:jersey,jerseyNum:jersey,pos,slot,ovr,
+    x:coord(x),y:coord(y),z:coord(z),vx:hundredths(vx),vz:hundredths(vz),facing:coord(facing),action,hasBall,
+    ballHand:p.ballHand,contactBump:p.contactBump,rating,rtg:rating,ratingTier:ratingTier(rating),
     stamina:round(p.stamina),fouls:pf,fouledOut,mood,energy,skillEnergy:energy,pts,reb,oreb,dreb,ast,stl,blk,tov,pf,
     fgm,fga,tpm,tpa,ftm,fta,art,trait,min:round(p.min) };
+}
+
+function publicBall(b) {
+  return {state:b.state,carrierId:b.carrierId,x:coord(b.x),y:coord(b.y),z:coord(b.z),
+    fromX:coord(b.fromX),fromZ:coord(b.fromZ),targetX:coord(b.targetX),targetZ:coord(b.targetZ),
+    arcHeight:coord(b.arcHeight),progress:coord(b.progress)};
 }
 
 function gameRoster(db,club,side) {
   const players=roster(db,club.id);
   const [ace,second]=players.slice(0,5).sort((a,b)=>b.ovr-a.ovr);
-  return players.map((p,i) => ({
+  // Materialize the complete set of properties once. Growing each roster row
+  // in place leaves the physics loop with slow dictionary-backed lookups.
+  return players.map((p,i) => ({ ...initPlayerBody({
     ...p,...blankStats(),side,slot:i,x:-sign(side)*(2+i%5),y:0,z:((i%5)-2)*2.45,
-    vx:0,vz:0,facing:sign(side)*Math.PI/2,action:'idle',hasBall:false,stamina:100-p.fatigue,
+    facing:sign(side)*Math.PI/2,stamina:100-p.fatigue,xPts:0,
     fouledOut:false,mood:'normal',energy:p===ace?100:p===second && p.ovr>=90?80:45,misses:0,hot:0,
-  }));
+  }) }));
 }
 
 export class MatchEngine extends EventEmitter {
@@ -64,6 +85,13 @@ export class MatchEngine extends EventEmitter {
     this.players=pair(side=>gameRoster(db,this.teams[side],side));
     this.lineups=pair(side=>this.players[side].slice(0,5));
     this.benches=pair(side=>this.players[side].slice(5));
+    this.bodies=[...this.lineups.home,...this.lineups.away];
+    this.ball={};
+    this.physicsTick=0;
+    this.contacts=[];
+    this.contactExpiry=[];
+    this.contactId=0;
+    initAnalytics(this);
     this.activeTactics=pair(side=>{
       const {offensePlay,defenseScheme,intensity}=tactics(this.teams[side]);
       return {offensePlay,defenseScheme,intensity};
@@ -71,7 +99,7 @@ export class MatchEngine extends EventEmitter {
     this.status='live';
     this.speed=speed;
     this.quarter=1;
-    this.remaining=rules.quarterSeconds*10;
+    this.remaining=rules.quarterSeconds*TICK_HZ;
     this.score=pair(()=>0);
     this.quarterScores=pair(()=>[0]);
     this.teamFouls=pair(()=>0);
@@ -92,7 +120,7 @@ export class MatchEngine extends EventEmitter {
     this.begin('home');
   }
 
-  get clock() { return this.remaining/10; }
+  get clock() { return round(this.remaining/TICK_HZ); }
   get shotClock() { return round(Math.max(0,this.shotTicks)/100); }
 
   context(side) {
@@ -103,17 +131,47 @@ export class MatchEngine extends EventEmitter {
     return analyze(this.context(side),this.context(other(side)),this.quarter,sign(side)*this.momentum);
   }
 
+  refreshMatchup() {
+    const p=this.play;
+    p.analysis=this.matchup(this.possession);
+    p.lockSlot=p.attack.findIndex(a=>a.id===p.analysis.lockedId);
+    const scheme=this.activeTactics[other(this.possession)].defenseScheme;
+    const reversalChanged=(p.scheme==='zone_23')!==(scheme==='zone_23');
+    if (scheme!==p.scheme) {
+      p.scheme=scheme;
+      p.switched=false;
+    }
+    // A new call can replace the opening set until the first pass leaves
+    // the hand. Once committed, finish that sequence without teleporting the ball.
+    const offense=this.activeTactics[this.possession].offensePlay;
+    if (p.passIndex || p.released || p.fast || p.quick) return;
+    const ace=p.attack.reduce((a,b)=>a.ovr>=b.ovr?a:b);
+    if (!reversalChanged && p.offense===offense && p.ace===ace.slot) return;
+    p.ace=ace.slot;
+    p.offense=offense;
+    p.shooter=halfCourtShooter(offense,p.attack,ace,p.three,p.shooter);
+    p.defender=p.defense[p.shooter.slot];
+    p.dunk=p.dunk && p.shooter.ratings.ath>=80;
+    p.passes.length=0;
+    planMovement(this);
+  }
+
   snapshot() {
+    const homeStats=teamStats(this.players.home), awayStats=teamStats(this.players.away);
+    const tacticalMatchup=this.matchup(this.possession);
+    const homeMatchup=this.possession==='home'?tacticalMatchup:this.matchup('home');
     return {
       matchId:this.matchId,gameLabel:this.gameLabel,status:this.status,clock:this.clock,quarter:this.quarter,
       shotClock:this.shotClock,speed:this.speed,score:{...this.score},quarterScores:pair(s=>[...this.quarterScores[s]]),
-      possession:this.possession,ball:{...this.ball},players:sides.flatMap(s=>this.lineups[s].map(publicPlayer)),
+      possession:this.possession,ball:publicBall(this.ball),players:this.bodies.map(publicPlayer),
+      playContext:playContext(this.play),contacts:this.contacts.slice(),
+      liveAnalytics:liveAnalytics(this,homeStats,awayStats,homeMatchup,this.completed),
       homeBench:this.benches.home.map(publicPlayer),awayBench:this.benches.away.map(publicPlayer),
       homeTeam:teamInfo(this.teams.home),awayTeam:teamInfo(this.teams.away),
       homeColor:this.teams.home.primaryColor,awayColor:this.teams.away.primaryColor,
-      homeStats:teamStats(this.players.home),awayStats:teamStats(this.players.away),
+      homeStats,awayStats,
       teamFouls:{...this.teamFouls},timeouts:{...this.timeouts},momentum:round(this.momentum),
-      activeTactics:pair(s=>({...this.activeTactics[s]})),tacticalMatchup:this.matchup(this.possession),
+      activeTactics:pair(s=>({...this.activeTactics[s]})),tacticalMatchup,
       activeDare:this.activeDare?{...this.activeDare}:null,recentLogs:[...this.recentLogs],
       venueId:this.venueId,plateMode:this.plateMode,
     };
@@ -134,45 +192,52 @@ export class MatchEngine extends EventEmitter {
     this.timeline.push({...event,quarter:this.quarter,clock:this.clock,score:{...this.score}});
     this.recentLogs.push(headline);
     if (this.recentLogs.length>6) this.recentLogs.shift();
+    if (category==='foul' || category==='timeout') samplePressure(this,category,side);
     this.emit(events.CALLOUT,event);
   }
 
-  begin(side,{oreb=false,fast=false,inbound=false,retained=false,outlet=null}={}) {
+  begin(side,{oreb=false,fast=false,inbound=false,retained=false,outlet=null,offTov=false}={}) {
     this.possession=side;
     this.shotTicks=oreb?rules.offensiveReboundShotClock*100:retained?
       Math.max(this.shotTicks,rules.offensiveReboundShotClock*100):rules.shotClockSeconds*100;
     const attack=this.lineups[side], defense=this.lineups[other(side)], rand=this.rand;
     const analysis=this.matchup(side), offense=this.activeTactics[side].offensePlay;
-    const dir=sign(side),spot=shotLocation(rand,dir,analysis);
+    const dir=sign(side);
+    const spot=oreb?{x:dir*11.8,z:0.5,zone:'rim'}:shotLocation(rand,dir,analysis);
     const three=['corner','three'].includes(spot.zone);
     const ace=attack.reduce((a,b)=>a.ovr>=b.ovr?a:b);
-    const shooter=choose(attack,a=>{
+    let shooter=choose(attack,a=>{
       const skill=three?a.ratings.sht:a.ratings.fin;
       return Math.exp((skill+a.ovr-165)/22)*(a.hot?5:1)*(a.id===analysis.lockedId?0.65:1)
         *(a.id===analysis.mismatchTargetId?1.22:1)*(offense==='iso_clutch' && a===ace?3.4:1);
     },rand);
-    const scheme=this.activeTactics[other(side)].defenseScheme;
-    const defender=defense[scheme==='switch_all'?4-shooter.slot:shooter.slot];
-    const passer=offense==='princeton'?attack[4]:attack[0];
-    const quick=oreb || this.remaining<14;
+    if (oreb && outlet?.slot<5) shooter=outlet;
+    else if (!fast && !oreb) shooter=halfCourtShooter(offense,attack,ace,three,shooter);
+    const defender=defense[shooter.slot];
+    const quick=oreb || this.remaining<30;
     const tempo=clamp((analysis.pace/96)**0.65,0.81,1.23);
-    const duration=(oreb?10:fast?23:33)+(rand()-0.5)*(oreb?5:12);
+    const duration=(oreb?14:fast?42:55)+(rand()-0.5)*(oreb?6:10);
     const stall=rand()<0.008 && !quick;
-    const releaseAt=Math.max(1,Math.min(this.remaining-1,stall?115:Math.round(duration/tempo)));
+    const releaseAt=Math.max(1,Math.min(this.remaining-1,stall?125:Math.min(67,Math.round(duration/tempo))));
     const roll=rand();
     const turnover=!quick && !stall && roll<analysis.turnoverRate;
     const reach=!quick && !stall && !turnover && roll<analysis.turnoverRate+analysis.foulRate*0.32;
     const whistleAt=turnover || reach?Math.max(1,Math.floor(releaseAt*0.62)):releaseAt;
     const dunk=spot.zone==='rim' && shooter.ratings.ath>=80 && rand()<0.32;
-    this.play={age:0,analysis,offense,dir,spot,three,shooter,defender,passer,inbound,fast,quick,dunk,outlet,
-      passAt:Math.max(0,Math.floor(releaseAt*0.59)),releaseAt,flightTime:dunk?4:three?9:7,
-      next:whistleAt,turnover,reach,steal:turnover && roll<analysis.stealRate,released:false};
+    this.play={age:0,analysis,offense,dir,spot,three,shooter,defender,inbound,fast,quick,dunk,outlet,oreb,offTov,
+      releaseAt,flightTime:dunk?6:three?13:10,next:whistleAt,turnover,reach,
+      steal:turnover && roll<analysis.stealRate,released:false,carom:null,rebounder:null,
+      lockSlot:attack.findIndex(a=>a.id===analysis.lockedId),
+      attack,defense,scheme:this.activeTactics[other(side)].defenseScheme,weak:spot.z<0?-1:1,ace:ace.slot,
+      phase:'transition',phaseIndex:0,passes:[],passCount:0,pass:null,lastCatch:-100,passIndex:0,
+      screenHit:false,driveContact:null,kickout:false,switched:false,screenActive:false,read:false,
+      handler:0,screenSlot:0,cutSlot:0,screenTarget:null,carrier:0,passer:null,setupAt:0,screenAt:0,readAt:0,
+      releaseClock:0,contestDist:0,openCatch:false,lane:null,xMakeProb:0,xPts:0,caromAt:0,reboundRoll:0};
     planMovement(this);
-    animateCourt(this,1);
   }
 
   condition(steps) {
-    const seconds=steps/10;
+    const seconds=steps/TICK_HZ;
     this.elapsed+=steps;
     for (const side of sides) {
       const {intensity,defenseScheme}=this.activeTactics[side];
@@ -194,8 +259,14 @@ export class MatchEngine extends EventEmitter {
     this.score[side]+=n;
     this.quarterScores[side][this.quarter-1]+=n;
     player.pts+=n;
+    const stats=this.advanced[side];
+    if (!player.isStarter) stats.benchPts+=n;
+    if (this.play.oreb) stats.secondChancePts+=n;
+    if (this.play.offTov) stats.ptsOffTov+=n;
+    trackLead(this);
     this.run=side==='home'?Math.max(0,this.run)+n:Math.min(0,this.run)-n;
     this.momentum=clamp(this.momentum*0.89+sign(side)*n*4,-100,100);
+    if (Math.abs(this.run)>=8 && Math.abs(this.run)-n<8) samplePressure(this,'run',side);
     boost(player,12);
   }
 
@@ -217,25 +288,33 @@ export class MatchEngine extends EventEmitter {
     let makes=0;
     for (let i=0;i<count;i++) {
       player.fta++;
-      if (this.rand()<pct) { player.ftm++; makes++; }
+      this.advanced[player.side].xPts+=pct;
+      player.xPts+=pct;
+      if (this.rand()<pct) { player.ftm++; makes++; this.points(player,1); }
     }
-    if (makes) this.points(player,makes);
     this.log('foul',player.side,`${player.nameCn}${andOne?'打成加罚':'走上罚球线'}`,
       `${count} 罚 ${makes} 中`,player,andOne?'AND 1!':`${makes}/${count}`);
   }
 
   release() {
     const p=this.play, side=this.possession, opp=other(side);
-    if (this.shotTicks<=0 || p.turnover) {
-      const handler=p.passer;
+    const drive=p.driveContact;
+    const charge=drive && !p.kickout && drive.attacker===p.shooter && drive.planted && !p.turnover &&
+      !p.reach && this.shotTicks>0 && this.rand()<clamp(0.045-drive.edge*0.001,0.01,0.14);
+    if (this.shotTicks<=0 || p.turnover || charge) {
+      const steal=this.shotTicks>0 && p.steal;
+      const handler=charge?p.shooter:p.passer;
       handler.tov++;
-      if (p.steal) {
+      if (charge) {
+        this.foul(handler);
+        this.log('foul',side,`${handler.nameCn}带球撞人`,'防守提前站定，球权交换。',handler);
+      } else if (steal) {
         p.defender.stl++;
         boost(p.defender,10);
         p.defender.mood='happy';
         this.log('steal',opp,`${p.defender.nameCn}抢断！`,`截下${handler.nameCn}的传球，反击启动。`,p.defender,'断!!');
       } else this.log('turnover',side,this.shotTicks<=0?'24 秒进攻违例':`${handler.nameCn}传球出界`,'攻守交换。',handler);
-      this.nextPossession(opp,{fast:p.steal,inbound:!p.steal,outlet:p.steal?p.defender:null});
+      this.nextPossession(opp,{offTov:true,fast:steal,inbound:!steal,outlet:steal?p.defender:null});
       return;
     }
     if (p.reach) {
@@ -245,14 +324,33 @@ export class MatchEngine extends EventEmitter {
         this.nextPossession(opp,{inbound:true});
       } else {
         this.log('foul',opp,`${p.defender.nameCn}防守犯规`,'边线发球，进攻方保留球权。',p.defender);
-        this.nextPossession(side,{retained:true});
+        this.nextPossession(side,{retained:true,offTov:p.offTov,oreb:p.oreb});
       }
       return;
     }
+    const a=p.shooter;
+    p.spot=releaseSpot(a,p.dir);
+    const zone=p.spot.zone;
+    p.three=zone==='corner' || zone==='three';
+    p.dunk=p.dunk && zone==='rim';
+    p.flightTime=p.dunk?6:p.three?13:10;
+    const nearest=nearestDefender(a,p.defense);
+    p.defender=nearest;
+    p.contestDist=hundredths(Math.hypot(a.x-nearest.x,a.z-nearest.z));
+    p.openCatch=p.lastCatch>=p.age-8 && p.contestDist>=1.7 && p.passer!==a;
+    p.lane=laneFor(p.spot.z,p.dir);
+    const skill=(zone==='rim' || zone==='paint'?a.ratings.fin:a.ratings.sht)*getFatigueMultiplier(a.stamina);
+    p.xMakeProb=shotQuality(zone,p.contestDist,skill,p.openCatch,p.screenHit,p.fast,p.dunk);
+    p.xPts=hundredths(p.xMakeProb*(p.three?3:2));
     p.released=true;
     p.releaseClock=this.clock;
+    p.releaseAt=p.age;
+    p.phase='finish';
+    p.phaseIndex=4;
     p.next=p.age+p.flightTime;
-    animateCourt(this,1);
+    a.hasBall=false;
+    a.action=p.dunk?'dunk':'jump_shot';
+    updateBall(this);
   }
 
   resolveShot() {
@@ -261,30 +359,38 @@ export class MatchEngine extends EventEmitter {
     const scheme=DEFENSIVE_SCHEMES[this.activeTactics[opp].defenseScheme];
     const trouble=getFoulTroubleMultiplier(d.pf,this.quarter,this.activeTactics[opp].intensity);
     const close=zone==='rim' || zone==='paint';
-    const skill=(close?a.ratings.fin:a.ratings.sht)*getFatigueMultiplier(a.stamina);
+    const drive=p.driveContact?.attacker===a && !p.kickout?p.driveContact:null;
     const defense=d.ratings.def*getFatigueMultiplier(d.stamina)*trouble.defMod;
-    const foul=this.rand()<m.foulRate*(three?0.32:close?1.04:0.6)*trouble.foulMod*(d.mood==='angry'?1.05:1);
-    const blocked=!foul && this.rand()<(close?0.082:0.022)*(defense/85)*(1-m.spacingScore*0.0022);
-    const base={corner:0.386,three:0.354,rim:0.669,paint:0.453,mid:0.425}[zone];
+    const blocking=drive && close ? (drive.planted?0.04:0.12) : 0;
+    const foul=this.rand()<m.foulRate*(three?0.32:close?1.04:0.6)*trouble.foulMod*(d.mood==='angry'?1.05:1)+blocking;
+    const blocked=!foul && p.contestDist<=1.8 && this.rand()<(close?0.105:0.033)*(defense/85)*(1-m.spacingScore*0.0022);
+    if (p.contestDist<=1.8 || blocked) this.advanced[opp].contests++;
     const mismatch=scheme.id==='switch_all' && m.mismatchTargetId===a.id && m.mismatchEdge>12 && close;
-    const probability=base+(skill-defense)*0.0031 + m.efgDelta/(three?1.5:1)
+    const probability=p.xMakeProb+(82-defense)*0.0031 + m.efgDelta/(three?1.5:1)
       + (m.expectedORtg/(1+m.matchupDelta)-111)*0.0024
       + (three?1-scheme.threeDefMod:1-scheme.rimDefMod)*0.115
       + (a.mood==='happy'?0.03:a.mood==='gloomy'?-0.04:0)
-      + (a.hot?0.14:0)+(p.fast?0.065:0)+(mismatch?0.04:0)+(p.dunk?0.17:0)
+      + (a.hot?0.14:0)+(mismatch?0.04:0)+(drive && close?clamp(drive.edge*0.002,-0.06,0.08):0)
       - (a.id===m.lockedId?0.09:0)-(foul?0.18:0);
     const made=!blocked && this.rand()<clamp(probability,0.13,0.94);
     const points=made?(three?3:2):0;
     if (a.hot) a.hot--;
     if (!foul || made) {
       a.fga++; if (three) a.tpa++;
+      a.xPts+=p.xPts;
+      this.advanced[side].xPts+=p.xPts;
     }
     if (made) {
       a.fgm++; if (three) a.tpm++;
       this.points(a,points);
       if (close) a.paintPts+=points;
       if (p.fast) a.fastbreakPts+=points;
-      if (!p.quick && p.passer!==a && this.rand()<OFFENSIVE_PLAYS[p.offense].assistMod*0.74) {
+      if (p.dunk || three) {
+        samplePressure(this,p.dunk?'dunk':'3pt',side);
+        a.celebrateTicks=6;
+        a.action='celebrate';
+      }
+      if (p.passCount && p.passer!==a && this.rand()<OFFENSIVE_PLAYS[p.offense].assistMod*0.74) {
         p.passer.ast++; boost(p.passer,10);
       }
       a.misses=0; a.mood='happy';
@@ -295,13 +401,16 @@ export class MatchEngine extends EventEmitter {
       a.mood=blocked?'angry':a.misses>=3?'gloomy':'normal';
       if (blocked) {
         d.blk++; boost(d,10);
+        emitContact(this,'block',d,a,1);
         this.log('block',opp,`${d.nameCn}封盖！`,`挡下${a.nameCn}的出手。`,d,'大帽!!');
       }
     }
     const event={id:`s${this.shots.length+1}`,playerId:a.id,playerName:a.nameCn,jersey:a.jersey,side,made,
       points,zone,x,z,courtX:x,courtZ:z,quarter:this.quarter,clock:p.releaseClock,swish:made && !p.dunk && this.rand()<0.58,
+      xPts:p.xPts,contestDist:p.contestDist,openCatch:p.openCatch,lane:p.lane,
       buzzerBeater:made && this.remaining===0,isDunk:p.dunk,blocked,foul,countsAsAttempt:!foul || made};
     this.shots.push(event);
+    trackShot(this,event);
     this.emit(events.SHOT_EVENT,event);
     if (foul) {
       this.foul(d);
@@ -311,10 +420,23 @@ export class MatchEngine extends EventEmitter {
       this.nextPossession(opp,{inbound:true});
       return;
     }
-    const reboundSide=this.rand()<0.237?side:opp;
-    p.rebounder=choose(this.lineups[reboundSide],r=>Math.max(1,r.heightCm-174)*(r.ratings.ath/80),this.rand);
     p.carom={x:p.dir*(COURT_SIM.hoopOffsetFromCenter-0.5-this.rand()*2.8),z:this.rand()*5-2.5,y:1.65};
-    p.next=p.age+4;
+    p.phase='rebound_battle';
+    p.phaseIndex=5;
+    p.caromAt=p.age;
+    p.reboundRoll=this.rand();
+    p.rebounder=this.pickRebounder();
+    p.next=p.age+5;
+    updateBall(this);
+  }
+
+  pickRebounder() {
+    const p=this.play;
+    return choose(this.bodies,r=>{
+      const distance2=(r.x-p.carom.x)**2+(r.z-p.carom.z)**2;
+      const position=(1+r.boxoutWins*0.8)/(1+0.24*distance2);
+      return Math.max(1,r.heightCm-174)*r.ratings.ath*position*(r.side===this.possession?0.36:1);
+    },()=>p.reboundRoll);
   }
 
   rebound() {
@@ -330,13 +452,16 @@ export class MatchEngine extends EventEmitter {
   swap(out,into) {
     const {side,slot}=out, seat=into.slot;
     this.lineups[side][slot]=into;
+    this.bodies[slot+(side==='home'?0:5)]=into;
     this.benches[side][seat-5]=out;
     Object.assign(into,{slot,x:out.x,y:out.y,z:out.z,vx:out.vx,vz:out.vz,facing:out.facing,
-      action:out.action,hasBall:out.hasBall});
-    Object.assign(out,{slot:seat,hasBall:false,action:'bench',y:0});
+      action:out.action,hasBall:out.hasBall,ballHand:out.ballHand,ax:0,az:0,boxoutWins:0});
+    Object.assign(out,{slot:seat,hasBall:false,action:'idle_ready',y:0,contactBump:null,staggerTicks:0,
+      screenBraceTicks:0,bumpCooldown:0,celebrateTicks:0});
     const p=this.play;
     if (p) {
-      for (const path of p.paths) if (path.player===out) path.player=into;
+      if (p.screenTarget===out) p.screenTarget=into;
+      if (p.outlet===out) p.outlet=into;
       for (const key of ['passer','shooter','defender','rebounder']) {
         if (p[key]===out && (!p.released || key==='rebounder')) p[key]=into;
       }
@@ -360,6 +485,11 @@ export class MatchEngine extends EventEmitter {
   }
 
   nextPossession(side,options) {
+    if (!options?.retained) {
+      const play=this.play;
+      const lane=play.lane ?? laneFor(play.attack[play.carrier].z,play.dir);
+      this.lanes[this.possession][lane]++;
+    }
     if (!this.remaining) return this.endPeriod();
     for (const s of sides) {
       for (const a of [...this.lineups[s]]) {
@@ -379,7 +509,7 @@ export class MatchEngine extends EventEmitter {
     if (this.quarter>=rules.quarters && this.score.home!==this.score.away) return this.finish();
     this.quarter++;
     const ot=this.quarter>rules.quarters;
-    this.remaining=(ot?rules.overtimeSeconds:rules.quarterSeconds)*10;
+    this.remaining=(ot?rules.overtimeSeconds:rules.quarterSeconds)*TICK_HZ;
     this.teamFouls=pair(()=>0);
     this.run=0;
     if (this.quarter===3) this.timeouts=pair(()=>rules.timeoutsPerHalf);
@@ -419,7 +549,7 @@ export class MatchEngine extends EventEmitter {
     }
     const dare=this.activeDare;
     if (!dare?.accepted) return;
-    dare.remainingSec=Math.max(0,(dare.deadline-this.elapsed)/10);
+    dare.remainingSec=Math.max(0,(dare.deadline-this.elapsed)/TICK_HZ);
     const success=this.score.home-dare.base>=6;
     if (!success && dare.remainingSec>0 && !final) return;
     this.momentum=clamp(this.momentum+(success?25:-18),-100,100);
@@ -441,25 +571,30 @@ export class MatchEngine extends EventEmitter {
     if (manual || (this.quarter>=3 && Math.abs(this.score.home-this.score.away)<=10)) this.offerDare();
   }
 
-  // The clock uses integer tenths, the shot clock hundredths. Fast-forward jumps
-  // only to the next whistle, release, rim contact, rebound or period boundary.
-  advance(fast=false) {
+  // A ball released before the horn stays live until it reaches the rim.
+  // Live playback and fast-forward always integrate one identical physics tick.
+  advance() {
+    if (this.completed || this.disposed) return;
+    if (this.pauseTicks) {
+      this.pauseTicks=0;
+      this.status='live';
+    }
     const p=this.play;
-    let steps=p.next-p.age;
-    if (!p.released) steps=Math.min(steps,Math.ceil(this.shotTicks/22));
-    if (!p.released || p.carom) steps=Math.min(steps,this.remaining);
-    if (!fast) steps=Math.min(steps,1);
-    if (this.activeDare?.accepted) steps=Math.min(steps,Math.max(1,this.activeDare.deadline-this.elapsed));
-    const playing=Math.min(this.remaining,steps);
-    this.condition(playing);
-    this.remaining-=playing;
-    p.age+=steps;
-    if (!p.released) this.shotTicks-=steps*22;
-    animateCourt(this,Math.max(1,steps));
-    if (this.remaining===0 && (!p.released || p.carom)) this.endPeriod();
+    if (this.remaining>0) {
+      this.condition(1);
+      this.remaining--;
+      if (this.elapsed%(10*TICK_HZ)===0) samplePressure(this);
+    }
+    p.age++;
+    if (!p.released) this.shotTicks-=20;
+    animateCourt(this);
+    if (!this.remaining && (!p.released || p.carom)) this.endPeriod();
     else if (p.age>=p.next || (!p.released && this.shotTicks<=0)) {
-      if (p.carom) this.rebound();
-      else if (p.released) this.resolveShot();
+      if (p.carom) {
+        // Reuse the release roll so late seals can change the rebound winner.
+        p.rebounder=this.pickRebounder();
+        this.rebound();
+      } else if (p.released) this.resolveShot();
       else this.release();
     }
     if (!this.completed) this.checkDare();
@@ -482,7 +617,7 @@ export class MatchEngine extends EventEmitter {
           this.speed=0;
           this.emit('matchError',err);
         }
-      },100);
+      },TICK_INTERVAL_MS);
     }
     return this;
   }
@@ -501,7 +636,7 @@ export class MatchEngine extends EventEmitter {
         validateTactics(data);
         const tactics=this.activeTactics.home;
         for (const k of ['offensePlay','defenseScheme','intensity']) if (data[k]!==undefined) tactics[k]=data[k];
-        this.play.analysis=this.matchup(this.possession);
+        this.refreshMatchup();
         this.log('tactics','home','战术指令已传达',OFFENSIVE_PLAYS[tactics.offensePlay].nameCn);
         break;
       }
@@ -514,7 +649,7 @@ export class MatchEngine extends EventEmitter {
         const into=this.benches.home.find(a=>a.id===data.inPlayerId);
         if (!out || !into || into.fouledOut) fail('换人无效，请检查场上和替补名单');
         this.swap(out,into);
-        this.play.analysis=this.matchup(this.possession);
+        this.refreshMatchup();
         break;
       }
       case commands.TRIGGER_SKILL: {
@@ -531,7 +666,7 @@ export class MatchEngine extends EventEmitter {
       case commands.RESOLVE_DARE:
         if (!this.activeDare || this.activeDare.accepted || this.activeDare.dareId!==data.dareId ||
           typeof data.accept!=='boolean') fail('挑战指令无效');
-        if (data.accept) Object.assign(this.activeDare,{accepted:true,base:this.score.home,deadline:this.elapsed+250});
+        if (data.accept) Object.assign(this.activeDare,{accepted:true,base:this.score.home,deadline:this.elapsed+this.activeDare.durationSec*TICK_HZ});
         else this.activeDare=null;
         break;
       case commands.SIM_TO_END: return this.simToEnd();
@@ -545,7 +680,7 @@ export class MatchEngine extends EventEmitter {
     while (!this.completed) {
       this.status='live';
       this.pauseTicks=0;
-      this.advance(true);
+      this.advance();
     }
     return this.final;
   }
