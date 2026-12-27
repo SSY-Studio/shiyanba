@@ -20,7 +20,8 @@ const sign = side => side==='home'?1:-1;
 const speeds = [0,1,2,4];
 const round = v => Math.round(v*10)/10;
 const hundredths = n => Math.round(n*100)/100;
-const boost = (p,n) => { p.energy=Math.min(100,p.energy+n); };
+const energyGain = base => round(base * 0.6);
+const boost = (p,n) => { p.energy=Math.min(100,round(p.energy+energyGain(n))); };
 const recover = (p,n) => { p.stamina=Math.min(100,p.stamina+n); };
 
 function choose(players,weight,rand) {
@@ -218,7 +219,7 @@ export class MatchEngine extends EventEmitter {
       matchId:this.matchId,isClassic:this.isClassic,gameLabel:this.gameLabel,status:this.status,clock:this.clock,quarter:this.quarter,
       isOnline:this.isOnline,allowSpeedControl:this.allowSpeedControl,matchMode:this.matchMode,
       onlineMeta:this.onlineMeta ? { ...this.onlineMeta } : null,
-      shotClock:this.shotClock,speed:this.speed,score:{...this.score},quarterScores:pair(s=>[...this.quarterScores[s]]),
+      physicsTick:this.physicsTick,shotClock:this.shotClock,speed:this.speed,score:{...this.score},quarterScores:pair(s=>[...this.quarterScores[s]]),
       possession:this.possession,ball:publicBall(this.ball),players:this.bodies.map(p=>publicPlayer(p,this)),
       playContext:playContext(this.play,this),contacts:this.contacts.slice(),
       liveAnalytics:liveAnalytics(this,homeStats,awayStats,homeMatchup,this.completed),
@@ -824,7 +825,7 @@ export class MatchEngine extends EventEmitter {
   offerDare() {
     if (this.activeDare) return;
     this.activeDare={dareId:`dare_${++this.dareCount}`,clock:this.clock,title:'烈火连击',
-      description:'在接下来的 25 秒内拿到 6 分。',durationSec:25,rewardText:'全队气势 +25，场上球员能量 +15',
+      description:'在接下来的 25 秒内拿到 6 分。',durationSec:25,rewardText:`全队气势 +25，场上球员能量 +${energyGain(15)}`,
       riskText:'失败时气势 -18',accepted:false,remainingSec:25};
     this.emit(events.DARE_OFFER,{...this.activeDare});
   }

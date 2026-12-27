@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { LNSY_VENUES, POSITIONS, SHIYAN_24, canonicalPlayerId, getUltimateForPlayer }
   from '../../../shared/basketball-constants.js';
-import { WS_SERVER_EVENTS as events } from '../../../shared/protocol.js';
+import { WATCH_LOBBY, WS_SERVER_EVENTS as events } from '../../../shared/protocol.js';
 import { decode, enrichPlayer, fail, insert, meta, transaction } from '../db/store.js';
 import { getNotices, getUserById, mergeTactics, validatePlayerIds } from './onlineAuth.js';
 import { MatchEngine } from './matchEngine.js';
@@ -108,6 +108,7 @@ export class OnlineHub {
     this.rooms = new Map();
     this.matchRooms = new Map();
     this.challenges = new Map();
+    this.heartbeat = setInterval(() => this.checkConnections(), 25000).unref();
   }
 
   activeRoom(userId) {
@@ -123,22 +124,66 @@ export class OnlineHub {
     return 'offline';
   }
 
-  attachOnlineSocket(user, ws, compact = false) {
+  checkConnections() {
+    if (!this.sockets.size) return;
+    const valid = this.db.prepare('SELECT 1 FROM online_sessions WHERE token=? AND expires_at>?');
+    const now = new Date(this.now()).toISOString();
+    for (const sockets of this.sockets.values()) {
+      for (const ws of sockets) {
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        if (ws.awaitingPong) ws.terminate();
+        else if (ws.sessionToken && !valid.get(ws.sessionToken, now)) ws.close(4401, 'Session expired');
+        else {
+          ws.awaitingPong = true;
+          ws.ping();
+        }
+      }
+    }
+  }
+
+  watchingLobby(userId) {
+    for (const ws of this.sockets.get(userId) ?? []) {
+      if (ws.watching && ws.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
+  }
+
+  attachOnlineSocket(user, ws, compact = false, { watching = true, token } = {}) {
     ws.compactRoom = compact;
+    ws.watching = watching;
+    ws.sessionToken = token;
+    ws.on('pong', () => { ws.awaitingPong = false; });
     const sockets = this.sockets.get(user.id) ?? new Set();
     sockets.add(ws);
     this.sockets.set(user.id, sockets);
     this.db.prepare('UPDATE online_users SET last_seen_at=? WHERE id=?').run(new Date(this.now()).toISOString(), user.id);
     ws.on('error', () => ws.terminate());
+    ws.on('message', raw => {
+      let msg;
+      try { msg = JSON.parse(raw.toString()); } catch { return; }
+      const next = msg?.payload?.watching;
+      if (msg?.type !== WATCH_LOBBY || typeof next !== 'boolean' || ws.watching === next) return;
+      ws.watching = next;
+      this.setPresence(user.id, this.watchingLobby(user.id));
+      if (next) ws.send(JSON.stringify({ type: 'lobby:update', payload: this.getLobby(user) }));
+    });
     ws.once('close', () => {
       sockets.delete(ws);
-      if (sockets.size || this.sockets.get(user.id) !== sockets) return;
+      if (this.sockets.get(user.id) !== sockets) return;
+      if (ws.watching) this.setPresence(user.id, this.watchingLobby(user.id));
+      if (sockets.size) return;
       this.sockets.delete(user.id);
-      this.setPresence(user.id, false);
       this.broadcastLobby();
     });
-    this.setPresence(user.id, true);
-    this.broadcastLobby();
+    if (watching) this.setPresence(user.id, true);
+    else {
+      for (const { dto } of this.challenges.values()) {
+        if (dto.targetUserId === user.id && dto.expiresAt > this.now()) {
+          ws.send(JSON.stringify({ type: 'challenge:incoming', payload: { ...dto, challenge: dto } }));
+        }
+      }
+    }
+    if (watching || sockets.size === 1) this.broadcastLobby();
   }
 
   setPresence(userId, present) {
@@ -156,12 +201,12 @@ export class OnlineHub {
     this.pushRoom(room);
   }
 
-  pushToUser(userId, type, payload) {
+  pushToUser(userId, type, payload, lobbyOnly = false) {
     const sockets = this.sockets.get(userId);
     if (!sockets) return;
     const message = JSON.stringify({ type, payload });
     for (const ws of sockets) {
-      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (ws.readyState !== WebSocket.OPEN || (lobbyOnly && !ws.watching)) continue;
       if (ws.bufferedAmount > 2 ** 20) ws.terminate();
       else ws.send(message);
     }
@@ -170,17 +215,20 @@ export class OnlineHub {
   pushRoom(room) {
     for (const seat of room.seats) {
       const sockets = this.sockets.get(seat.userId);
-      if (seat.controller === 'human' && sockets?.size) {
+      if (seat.controller === 'human' && this.watchingLobby(seat.userId)) {
         const compact = [...sockets].every(ws => ws.compactRoom);
-        this.pushToUser(seat.userId, 'room:update', this.roomView(room, seat.seat, compact));
+        this.pushToUser(seat.userId, 'room:update', this.roomView(room, seat.seat, compact), true);
       }
     }
   }
 
   broadcastLobby() {
-    if (!this.sockets.size) return;
-    const clubs = this.rankings();
-    for (const id of this.sockets.keys()) this.pushToUser(id, 'lobby:update', this.getLobby({ id }, clubs));
+    let clubs;
+    for (const id of this.sockets.keys()) {
+      if (!this.watchingLobby(id)) continue;
+      clubs ??= this.rankings();
+      this.pushToUser(id, 'lobby:update', this.getLobby({ id }, clubs), true);
+    }
   }
 
   getMe(user) {
@@ -308,8 +356,8 @@ export class OnlineHub {
     const friendly = mode === 'friendly_ai';
     const room = {
       roomId: randomUUID(), mode, phase: 'rps', venueId, plateMode, dailyPairCount, counted: dailyPairCount < DAILY_LIMIT,
-      seats: [makeSeat(home, 0, 'human', friendly || this.getUserStatus(home.id) === 'online'),
-        makeSeat(away, 1, friendly ? 'ai' : 'human', !friendly && this.getUserStatus(away.id) === 'online')],
+      seats: [makeSeat(home, 0, 'human', friendly || this.watchingLobby(home.id)),
+        makeSeat(away, 1, friendly ? 'ai' : 'human', !friendly && this.watchingLobby(away.id))],
       pool: [...cards.values()], picks: [], rpsRound: 1, rpsResult: null, firstPickSeat: null, currentSeat: null,
       pickDeadlineAt: null, setupDeadlineAt: null, matchId: null, settlement: null, settled: false,
     };
@@ -546,7 +594,7 @@ export class OnlineHub {
     for (const seat of room.seats) {
       if (seat.controller === 'human') this.pushToUser(seat.userId, 'room:match_start', {
         roomId: room.roomId, matchId: game.matchId, mode: room.mode, mySeat: seat.seat, initialSnapshot, onlineMeta,
-      });
+      }, true);
     }
     this.pushRoom(room);
     return initialSnapshot;
@@ -652,6 +700,7 @@ export class OnlineHub {
   }
 
   dispose() {
+    clearInterval(this.heartbeat);
     for (const { timer } of this.challenges.values()) clearTimeout(timer);
     this.challenges.clear();
     for (const room of this.rooms.values()) this.removeRoom(room);

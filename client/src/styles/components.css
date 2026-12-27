@@ -2,6 +2,24 @@
    COURT BOSS // Signature Controls, Containers, Cards & Comic Motion Library
    ========================================================================== */
 
+.site-challenge {
+  position: fixed;
+  z-index: 1200;
+  top: calc(var(--topbar-h) + 12px);
+  right: 12px;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 3px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 4px 4px var(--ink);
+  overflow-wrap: anywhere;
+}
+
 /* ---- Top Navigation Bar ---- */
 .topbar {
   position: fixed;

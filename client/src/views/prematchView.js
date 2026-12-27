@@ -94,6 +94,7 @@ export function createPrematchView(root, ctx) {
   let countdownSec = 60;
   let timerId = null;
   let launching = false;
+  let warmup;
 
   function stopTimer() {
     if (timerId) {
@@ -150,6 +151,9 @@ export function createPrematchView(root, ctx) {
 
   function loadScout(id) {
     const current = ctx.isCurrent();
+    warmup?.abort();
+    warmup = new AbortController();
+    const { signal } = warmup;
     opponentId = id;
     scoutData = null;
     if (!api.getCached(api.urls.scout(id))) renderStep1Duel();
@@ -158,6 +162,12 @@ export function createPrematchView(root, ctx) {
       scoutData = data;
       if (step === 1) renderStep1Duel();
       else renderStep2Setup();
+      const away = (data.starters || data.roster || []).slice(0, 5);
+      if (starters.length === 5 && away.length === 5) {
+        const lineup = { players: [...starters, ...away], homeTeam: getHomeTeam(), awayTeam: getOpponentTeam() };
+        import('../campus/matchRenderer3D.js').then(view =>
+          view.warmCourt(tactics.venueId, signal, lineup)).catch(() => {});
+      }
     }).catch(() => {}); // The VS screen also works without the optional scout sheet.
   }
 
@@ -711,6 +721,7 @@ export function createPrematchView(root, ctx) {
   }
 
   function unmount() {
+    warmup?.abort();
     stopTimer();
   }
 

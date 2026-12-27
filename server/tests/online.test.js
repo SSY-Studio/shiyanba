@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { brotliCompressSync, brotliDecompressSync, gzipSync, gunzipSync } from 'node:zlib';
 import WebSocket from 'ws';
 import { SHIYAN_24 } from '../../shared/basketball-constants.js';
-import { WS_CLIENT_COMMANDS as cmd, WS_SERVER_EVENTS as evt } from '../../shared/protocol.js';
+import { WATCH_LOBBY, WS_CLIENT_COMMANDS as cmd, WS_SERVER_EVENTS as evt } from '../../shared/protocol.js';
 import { createCourtBossServer } from '../src/app.js';
 import { openDatabase } from '../src/db/database.js';
 import { authenticate, DEFAULT_ONLINE_TACTICS, generateInviteCodes, listInviteCodes, login, register }
@@ -61,8 +61,8 @@ function clubs({ db, hub }) {
   return { a, b, admin };
 }
 
-async function connect(url, token) {
-  const ws = new WebSocket(url + '?token=' + encodeURIComponent(token), { perMessageDeflate: false });
+async function connect(url, token, query = '') {
+  const ws = new WebSocket(url + '?token=' + encodeURIComponent(token) + query, { perMessageDeflate: false });
   const queue = [];
   ws.on('message', raw => {
     const message = JSON.parse(raw.toString());
@@ -604,6 +604,69 @@ test('pair limit covers both orientations, concurrent rooms, both friendly outco
   finish(fifth, 'home', true);
   assert.equal((await online('/me', a.token)).user.points, 7);
   assert.equal((await online('/h2h/' + b.user.id, a.token)).summary.todayCount, 1);
+});
+
+test('site presence survives leaving the lobby, other tabs and reconnecting during a challenge', async t => {
+  const api = await fixture(t);
+  const { a, b } = clubs(api);
+  const { wsBase, online, hub } = api;
+  const url = wsBase + '/ws/online';
+  const observer = await connect(url, a.token);
+  const status = value => observer.next('lobby:update', data =>
+    data.clubs.some(c => c.id === b.user.id && c.status === value));
+  await status('offline');
+  const site = await connect(url, b.token, '&presence=1');
+  await status('online');
+  assert.equal(hub.watchingLobby(b.user.id), false);
+  site.send(WATCH_LOBBY, { watching: true });
+  await site.next('lobby:update');
+  assert.equal(hub.watchingLobby(b.user.id), true);
+  site.send(WATCH_LOBBY, { watching: false });
+  const { challenge } = await online('/challenge', a.token, { targetUserId: b.user.id });
+  assert.equal((await site.next('challenge:incoming')).challenge.id, challenge.id);
+  assert.equal(hub.watchingLobby(b.user.id), false);
+  const second = await connect(url, b.token, '&presence=1');
+  assert.equal((await second.next('challenge:incoming')).challenge.id, challenge.id);
+  await site.close();
+  assert.equal(hub.getUserStatus(b.user.id), 'online');
+  await online('/challenge/' + challenge.id + '/respond', b.token, { accept: false });
+  assert.equal((await observer.next('challenge:resolved')).status, 'declined');
+  await second.close();
+  await status('offline');
+  assert.equal(hub.getUserStatus(b.user.id), 'offline');
+});
+
+test('a background site tab keeps the user reachable but does not block draft assistance', async t => {
+  const api = await fixture(t);
+  const { a, b } = clubs(api);
+  const url = api.wsBase + '/ws/online';
+  const challenger = await connect(url, a.token);
+  const site = await connect(url, b.token, '&presence=1');
+  const { challenge } = await api.online('/challenge', a.token, { targetUserId: b.user.id });
+  site.send(WATCH_LOBBY, { watching: true });
+  await site.next('lobby:update');
+  await api.online('/challenge/' + challenge.id + '/respond', b.token, { accept: true });
+  await challenger.next('room:update', room => room.seats[1].present);
+  site.send(WATCH_LOBBY, { watching: false });
+  await challenger.next('room:update', room => !room.seats[1].present);
+  assert.equal(api.hub.getUserStatus(b.user.id), 'in_match');
+  site.send(WATCH_LOBBY, { watching: true });
+  await challenger.next('room:update', room => room.seats[1].present);
+});
+
+test('a revoked session is removed on heartbeat while another session stays online', async t => {
+  const api = await fixture(t);
+  const { a } = clubs(api);
+  const fresh = login(api.db, { clubName: names[0], password }, api.hub);
+  const site = await connect(api.wsBase + '/ws/online', a.token, '&presence=1');
+  const other = await connect(api.wsBase + '/ws/online', fresh.token, '&presence=1');
+  await api.online('/logout', a.token, {});
+  const closed = once(site.ws, 'close');
+  const ping = once(other.ws, 'ping');
+  api.hub.checkConnections();
+  assert.equal((await closed)[0], 4401);
+  await ping;
+  assert.equal(api.hub.getUserStatus(a.user.id), 'online');
 });
 
 test('multiple sockets, challenge cancellation, expiry, pregame leave and RPS tie breaker', async t => {

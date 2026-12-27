@@ -124,9 +124,14 @@ flowchart LR
 
 24 人的 `art` 和 `ultArt` 共用 `/assets/cards/s01.webp` 至 `/assets/cards/s24.webp`，其他球员保留位置技能和可空肖像。
 
+登录后，每个标签页在 `/ws/online?presence=1&compact=1&token=…` 维持一条全站连接，切换页面或退到后台仍可接收约战，重连补发未过期的邀请。进入和离开联机页发送 `lobby:watch`，载荷为 `{ watching: true/false }`，仅订阅期间接收大厅和房间推送、参与赛前手动操作。旧客户端默认订阅。服务器每 25 秒检查会话并用 ping/pong 清理失联连接。任一标签页在线即显示在线，联机房间中的球队优先显示比赛中。
+
 ### 2.2 WebSocket 协议 (`ws://<host>/ws/match/:matchId`)
+
+倍速和战术指令可在消息顶层携带递增的 `controlId`。服务器在发给操作方的快照或增量顶层回传已处理的序号，包含拒绝或状态无变化的情况。客户端在确认前保留各控件的最新选择，模拟与比分仍以服务端为准。断线清除待确认状态。
 - **Server → Client (`WS_SERVER_EVENTS`)**：
   1. `match:snapshot`（15 Hz）包含时钟、比分、24s 进攻表、球权、3D 球轨迹、球员、双方数据、犯规、暂停、气势、当前战术、场馆画板和 `activeUltimate`。
+     `physicsTick` 为累计物理步数，教练指令回包和暂停可重复同一步。客户端按实际到包间隔平滑播放，重复步只同步状态，旧快照缺少此字段时按倍速估算步长。迟包时球员水平位置最多预测 25 毫秒，进球、落点和动作仍由服务端决定。
      - 比赛连接加 `?compact=1` 后，首帧、换人、积压恢复和终场发送完整快照。其余帧使用 `match:delta`，跳过完全相同的状态。按同一连接的接收顺序，用 `state` 覆盖顶层字段，按数组下标合并 `players/homeBench/awayBench` 中的球员字段，按字段合并 `liveAnalytics`。嵌套值整体替换。重连重新建立基准。
      - 联机大厅连接加 `compact=1` 时，若该用户的所有连接都支持精简格式，`room:update` 的 `pool` 返回剩余球员 ID 列表。联机房间操作请求可用 `compact: true` 获取同一格式。完整资料来自共享球员表或初始房间，客户端兼容两种格式。
   2. `match:callout`：三层漫画叙事提示 + 世界坐标拟声词弹窗 (`worldPos`, `popText`) + 球员气泡 (`speech`)。

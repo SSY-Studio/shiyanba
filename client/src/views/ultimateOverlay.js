@@ -249,7 +249,10 @@ export function createUltimateOverlay(mountContainer) {
     callbacks = options;
     applyTheme(root, ev);
     root.hidden = false;
-    new Image().src = ev.art;
+    const art = new Image();
+    art.src = ev.art;
+    // Decode during the omen, ahead of the eye crop and both silhouette masks.
+    art.decode?.().catch(() => {});
     advanceClock(0);
   }
 

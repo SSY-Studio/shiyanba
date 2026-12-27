@@ -63,8 +63,15 @@ export const API_ENDPOINTS = {
   MATCH_LIST: '/api/match/history',               // GET -> recent completed matches
 };
 
+// /ws/online?presence=1 keeps a signed-in tab reachable for invitations.
+// Full lobby/room updates are opt-in on this socket, default-on for older clients.
+export const WATCH_LOBBY = 'lobby:watch'; // { watching: boolean }
+
 // WebSocket URL: ws://<host>/ws/match/:matchId
 // match:snapshot runs at 15 Hz. Positions and velocities use metres and seconds.
+// physicsTick counts completed simulation steps. Commands and pauses can repeat a tick.
+// Optional positive integer controlId on a coach command is echoed in the next
+// snapshot/delta envelope on that socket, even for a no-op or rejected command.
 // The game clock runs at 4× during live play. Physics and free throws use real 15 Hz ticks.
 // Snapshots include isOnline, allowSpeedControl, matchMode (career, ai_classic, online_pvp
 // or online_friendly) and onlineMeta (object or null). RESUME_MATCH restores the last live
@@ -119,7 +126,7 @@ export const API_ENDPOINTS = {
 // and uses 0.95/1.25/4.4/0.95/7.55 with camel_score or camel_miss.
 // Server -> Client frame types:
 export const WS_SERVER_EVENTS = {
-  SNAPSHOT: 'match:snapshot',       // 15Hz real-time state: { matchId, status, clock, quarter, shotClock, score, possession, ball, players[10], homeStats, awayStats, teamFouls, timeouts, momentum, activeTactics, venueId, plateMode, playContext, contacts, liveAnalytics }
+  SNAPSHOT: 'match:snapshot',       // 15Hz real-time state: { matchId, physicsTick, status, clock, quarter, shotClock, score, possession, ball, players[10], homeStats, awayStats, teamFouls, timeouts, momentum, activeTactics, venueId, plateMode, playContext, contacts, liveAnalytics }
   DELTA: 'match:delta',             // Opt-in compact=1, relative to the last snapshot on this ordered socket.
   CALLOUT: 'match:callout',         // 3-tier narrative callout + world-space pop/speech: { id, category, headline, detail, side, popText?, popColor?, worldPos?: [x,y,z], speech?: { playerId, text } }
   CUTIN: 'match:cutin',             // Dramatic skill/tactic cut-in banner: { playerId, playerName, jerseyNum, side, skillName, skillEn, desc, art? }

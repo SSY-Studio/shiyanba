@@ -262,7 +262,7 @@ export function resolveUltimate(g, player, ult, { source, triggerReason, actorSi
     if (camel && p.released && (player.side === g.possession || p.pendingUltimate || p.carom)) {
       fail('当前投篮或篮板争抢结束后才能发动沙漠骆驼');
     }
-    player.energy -= rules.awakenCost;
+    player.energy = Math.round((player.energy - rules.awakenCost) * 10) / 10;
     player.hot = rules.awakenOverdriveShots;
     player.mood = 'happy';
     if (p.released && player === p.shooter) p.hotShot = false;

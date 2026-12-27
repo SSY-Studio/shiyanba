@@ -1,12 +1,16 @@
 import { isDeepStrictEqual } from 'node:util';
 
+function sameValue(a, b) {
+  return a === b || (a !== null && typeof a === 'object' && isDeepStrictEqual(a, b));
+}
+
 // Only merge records with stable fields. Replace nested values atomically so
 // optional keys (e.g. a finished free throw) disappear on the receiving end.
 function changedFields(before, after) {
   const changes = {};
   for (const key of Object.keys(after)) {
     const value = after[key];
-    if (before[key] === value || isDeepStrictEqual(before[key], value)) continue;
+    if (sameValue(before[key], value)) continue;
     if (value === undefined) return null;
     changes[key] = value;
   }
@@ -37,7 +41,7 @@ export function snapshotDelta(before, after) {
   if (Object.keys(analytics).length) delta.liveAnalytics = analytics;
   for (const key of Object.keys(after)) {
     if (key === 'players' || key === 'homeBench' || key === 'awayBench' || key === 'liveAnalytics') continue;
-    if (!isDeepStrictEqual(before[key], after[key])) delta.state[key] = after[key];
+    if (!sameValue(before[key], after[key])) delta.state[key] = after[key];
   }
   return delta;
 }

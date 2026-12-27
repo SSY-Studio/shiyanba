@@ -5,6 +5,7 @@ import { mapSimToVenueWorld as world, getVenueRimWorld as rim } from './lnsyMapD
 import { RisographPipeline, RISO_PLATES, createToonGradientMap } from './risographPass.js';
 import { PlayerRigManager, sticker, preloadPlayerAssets } from './playerSkeleton3D.js';
 import { UltimateDirector3D } from './ultimateDirector3D.js';
+import { SnapshotClock } from './snapshotClock.js';
 
 const { PI, sin, cos, max, min, abs } = Math, { clamp } = T.MathUtils;
 const gold = 0xffd34d, ink = 0x0d1430, paper = 0xfbf0d9;
@@ -17,6 +18,12 @@ const flat = g => g.rotateX(-PI/2);
 const ring = (r,w,n=48) => new T.RingGeometry(r-w,r,n);
 const basic = (color,options) => new T.MeshBasicMaterial({ color,...options });
 let _pool;
+let pendingPool;
+
+// Let input, socket messages and paints run between expensive GPU setup tasks.
+function yieldTask() {
+  return window.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+}
 
 function texture(ball) {
   const c = canvas();
@@ -79,14 +86,28 @@ class MangaSpeedlinesOverlay {
   }
 }
 
-function buildPool(initialSnapshot, venueId) {
+async function buildPool(getSnapshot, venueId) {
   const renderer = new T.WebGLRenderer({ powerPreference:'high-performance', antialias:true });
   renderer.setPixelRatio(min(1.5,devicePixelRatio));
   renderer.shadowMap.enabled = renderer.info.autoReset = false;
+  await yieldTask();
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(46,1,.35,3400);
   const gradientMap = createToonGradientMap(), arena = createLnsyArena(scene,{ gradientMap });
   const pipe = new RisographPipeline({ renderer,scene,camera,arena });
-  const rigs = new PlayerRigManager(scene,gradientMap,initialSnapshot), speedlines = new MangaSpeedlinesOverlay();
+  const rigs = new PlayerRigManager(scene);
+  try {
+    await yieldTask();
+    await rigs.prepareLineup(scene, gradientMap, getSnapshot(), renderer, yieldTask);
+  } catch (error) {
+    rigs.dispose();
+    pipe.dispose();
+    arena.dispose();
+    gradientMap.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+    throw error;
+  }
+  const speedlines = new MangaSpeedlinesOverlay();
   const hoops = ['stanchions','backboards','borders','rims','nets'].map(k=>arena.meshes[k]);
   const bases = hoops[0].instanceMatrix.array.slice();
   const fx = new T.Group();
@@ -144,7 +165,11 @@ function buildPool(initialSnapshot, venueId) {
     const owner = p.owner, snap = owner?.snap;
     owner?.dispose();
     p.destroy();
-    if (owner) owner.init().then(()=>owner.applySnapshot(snap));
+    if (owner) {
+      owner.init(snap, owner.getLatestSnapshot).catch(error => {
+        if (owner.ticket) console.error('[LiveMatch] WebGL recovery failed:', error);
+      });
+    }
   };
   renderer.domElement.addEventListener('webglcontextlost',p.lost);
   p.destroy = () => {
@@ -184,8 +209,16 @@ function buildPool(initialSnapshot, venueId) {
     for (const mesh of director.getWarmupMeshes()) mesh.visible = true;
     ftMarkers.visible = true;
     pipe.setEnabled(false);
+    await renderer.compileAsync(scene, camera);
+    if (p.destroyed) throw new Error('WebGL context lost during warmup');
     pipe.render(0);
+    await yieldTask();
+    if (p.destroyed) throw new Error('WebGL context lost during warmup');
     pipe.setEnabled(true);
+    renderer.setRenderTarget(pipe.composer.readBuffer);
+    await renderer.compileAsync(scene, camera);
+    if (p.destroyed) throw new Error('WebGL context lost during warmup');
+    renderer.setRenderTarget(null);
     pipe.render(0);
     director.hideAllEffects();
     ftMarkers.visible = false;
@@ -197,16 +230,25 @@ function buildPool(initialSnapshot, venueId) {
   return p;
 }
 
-export async function warmCourt(venueId, signal) {
-  if (_pool || signal.aborted) return;
+function acquirePool(getSnapshot, venueId) {
+  if (_pool) return _pool;
+  // Warmup and a fast start click must share the same WebGL context.
+  pendingPool ??= buildPool(getSnapshot, venueId).then(prepared => {
+    _pool = prepared;
+    setTimeout(() => {
+      if (_pool === prepared && !prepared.owner) prepared.destroy();
+    }, 120000);
+    return prepared;
+  }).finally(() => { pendingPool = null; });
+  return pendingPool;
+}
+
+export async function warmCourt(venueId, signal, lineup) {
+  if (_pool || pendingPool || signal.aborted) return;
   await preloadPlayerAssets();
   if (window.requestIdleCallback) await new Promise(resolve => requestIdleCallback(resolve, { timeout: 1500 }));
-  if (_pool || signal.aborted || document.hidden) return;
-  const prepared = _pool = buildPool(null, venueId);
-  // A coach can leave the lineup screen without ever starting the game.
-  setTimeout(() => {
-    if (_pool === prepared && !prepared.owner) prepared.destroy();
-  }, 120000);
+  if (_pool || pendingPool || signal.aborted || document.hidden) return;
+  await acquirePool(() => lineup, venueId);
 }
 
 export class MatchRenderer3D {
@@ -264,19 +306,24 @@ export class MatchRenderer3D {
     this.p.pipe.resize(this.w, this.h, this.renderScale);
   }
 
-  async init(initialSnapshot) {
+  async init(initialSnapshot, getLatestSnapshot) {
     if (this.p) return;
+    this.getLatestSnapshot = getLatestSnapshot;
+    const getSnapshot = getLatestSnapshot ?? (() => initialSnapshot);
     const start = performance.now(), ticket = this.ticket = {};
     await preloadPlayerAssets();
     if (ticket!==this.ticket) return;
     const warm = !!_pool;
-    _pool?.owner?.dispose();
-    const p = this.p = _pool ||= buildPool(initialSnapshot, this.venueId);
+    const p = await acquirePool(getSnapshot, this.venueId);
+    if (ticket!==this.ticket) return;
+    p.owner?.dispose();
+    this.p = p;
     this.w = this.h = 0;
     const { renderer,rigs,speedlines } = p;
     p.owner = this;
     p.director.setSoundMuted(this.soundMuted);
-    this.snapElapsed = this.travel = this.arc = 0;
+    this.motion = new SnapshotClock();
+    this.arc = 0;
     this.players = rigs.players;
     this.ftShooter = null;
     for (const player of this.players) player.reset();
@@ -302,7 +349,8 @@ export class MatchRenderer3D {
     this.setPlateMode(this.plateMode);
     this.setRisograph(this.risograph);
     this.resize();
-    if (initialSnapshot) this.applySnapshot(initialSnapshot);
+    const snapshot = getSnapshot();
+    if (snapshot) this.applySnapshot(snapshot);
     this.perf.campusDrawCalls = p.arena.getCampusDrawCalls();
     this.draw(0);
     this.perf.initMs = performance.now()-start;
@@ -391,13 +439,13 @@ export class MatchRenderer3D {
     if (!p || !s) return;
     const first = !this.snap, b = s.ball || this.ball, prev = this.ball;
     this.prevSnap = this.snap;
-    this.snapElapsed = 0;
+    const newStep = this.motion.receive(this.prevSnap, s, performance.now() / 1000);
     this.snap = s;
     this.sign = s.possession==='away'?-1:1;
     this.speed = s.speed ?? 1;
     this.fastSkip = this.speed>=4 || !!s.simToEnd || s.status==='final';
     if (this.fastSkip) this.skipUltimateVfx();
-    if (s.players) this.carrier = p.rigs.sync(s,b,first);
+    if (s.players) this.carrier = p.rigs.sync(s,b,first,newStep);
     else if (b.carrierId!=null) this.carrier = this.find(b.carrierId);
     const play = s.playContext, prevPlay = this.prevSnap?.playContext;
     const ft = play?.phase==='free_throw' ? play.freeThrow : null;
@@ -410,11 +458,17 @@ export class MatchRenderer3D {
     for (const c of s.contacts || []) this.triggerContactVfx(c);
     this.ball = b;
     if (b.state!=='dribble') this.dribbleId = null;
-    this.travel = 0;
-    if (b.state==='dribble' && b.progress!=null) this.phase = b.progress;
-    this.arc = b.state===prev.state ? 4*(b.arcHeight||0)*((b.progress||0)-(prev.progress||0))**2 : 0;
-    p.from.copy(p.liveBall);
-    world(this.venue,b.x??0,b.y??1,b.z??0,p.to);
+    if (newStep || prev.state!==b.state || prev.carrierId!==b.carrierId ||
+        prev.x!==b.x || prev.y!==b.y || prev.z!==b.z) {
+      if (b.state==='dribble' && b.progress!=null) {
+        const error = b.progress - this.phase;
+        this.phase = first || b.carrierId!==prev.carrierId || prev.state!==b.state
+          ? b.progress : this.phase + (error - Math.round(error)) * .15;
+      }
+      this.arc = b.state===prev.state ? 4*(b.arcHeight||0)*((b.progress||0)-(prev.progress||0))**2 : 0;
+      p.from.copy(p.liveBall);
+      world(this.venue,b.x??0,b.y??1,b.z??0,p.to);
+    }
     // Result snapshots keep progress at 1 while the ball drops or kicks off the iron.
     if (ft?.stage!=='result' && b.state==='shot' &&
         (b.progress>=.999 || abs(abs(b.x)-12.425)<.01 && abs(b.z)<.01 && abs(b.y-3.05)<.01))
@@ -651,8 +705,8 @@ export class MatchRenderer3D {
     const handBall = (prep || shooting) && (ft?.stage==='prep' || ft?.stage==='release');
     const down = c?.action==='knockdown' || c?.action==='get_up';
     const phase = abs(cos(PI*(this.phase+=dt*2.5)));
-    rigs.update(dt,this.time,v,sun,pos,phase,this.prevSnap,this.snap,this.snapElapsed,cinemaDt);
-    this.snapElapsed += dt/max(1,this.speed);
+    const progress = this.motion.advance(dt/max(1,this.speed));
+    rigs.update(dt,this.time,v,sun,pos,phase,progress,this.motion.span,cinemaDt);
     if (controlled || this.hold>0 || !c || down || handBall || this.ball.state!=='dribble') this.dribbleId = null;
     if (controlled) {
       // Keep the live endpoint independent of the director's hand and rim path.
@@ -689,7 +743,7 @@ export class MatchRenderer3D {
       pos.y = A.y;
       if (c.action!=='jump_shot' && c.action!=='dunk') pos.y = floor + max(0,A.y-floor)*phase;
     } else {
-      const u = min(1,this.travel+=dt*15/max(1,this.speed));
+      const u = min(1,progress);
       const prevFt = this.prevSnap?.playContext?.freeThrow;
       if (ft?.stage==='result' && ft.lastResult==='made' && prevFt?.stage==='result' &&
           prevFt.resultProgress<.7 && ft.resultProgress>.7) {

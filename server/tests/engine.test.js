@@ -352,6 +352,29 @@ function connect(matchId) {
   return {ws,wait,send,frames};
 }
 
+test('only the sender sees the control acknowledgement, including unchanged and rejected commands', async t => {
+  const { matchId } = await request('/match/start', { speed: 1 });
+  const game = api.matchManager.get(matchId);
+  clearInterval(game.timer);
+  const coach = connect(matchId + '?compact=1');
+  const observer = connect(matchId + '?compact=1');
+  t.after(() => {
+    coach.ws.terminate();
+    observer.ws.terminate();
+  });
+  await Promise.all([coach.wait(evt.SNAPSHOT), observer.wait(evt.SNAPSHOT)]);
+  await coach.send({ type: cmd.SET_SPEED, speed: 1, controlId: 1 })(evt.DELTA);
+  const rejected = coach.send({ type: cmd.SET_SPEED, speed: 3, controlId: 2 });
+  await rejected(evt.CALLOUT, event => event.id === 'command_error');
+  await rejected(evt.DELTA);
+  assert.equal(game.speed, 1);
+  await coach.send({ type: cmd.SET_TACTICS, intensity: 5, controlId: 3 })(evt.DELTA);
+  await observer.wait(evt.DELTA);
+  assert.deepEqual(coach.frames.filter(f => f.type === evt.DELTA).map(f => f.controlId), [1, 2, 3]);
+  assert.ok(observer.frames.every(f => !Object.hasOwn(f, 'controlId')));
+  assert.equal(game.activeTactics.home.intensity, 5);
+});
+
 test('compact sockets reconstruct the live state and rebase on substitution, reconnect and final', async t => {
   const { matchId } = await request('/match/start', { speed: 1 });
   const game = api.matchManager.get(matchId);
@@ -368,6 +391,7 @@ test('compact sockets reconstruct the live state and rebase on substitution, rec
     const previous = state;
     const prior = JSON.stringify(previous);
     state = applySnapshotDelta(state, delta);
+    assert.equal(state.physicsTick, previous.physicsTick + 1);
     assert.equal(JSON.stringify(previous), prior);
     assert.deepEqual(state, snapshot());
     assert.ok(JSON.stringify(delta).length < prior.length / 2);
@@ -375,7 +399,9 @@ test('compact sockets reconstruct the live state and rebase on substitution, rec
   assert.ok(first.clock > state.clock);
   const incoming = first.homeBench[0].id;
   const sub = live.send({ type: cmd.SUBSTITUTE, outPlayerId: first.players[0].id, inPlayerId: incoming });
-  assert.deepEqual(await sub(evt.SNAPSHOT), snapshot());
+  const afterSub = await sub(evt.SNAPSHOT);
+  assert.equal(afterSub.physicsTick, state.physicsTick);
+  assert.deepEqual(afterSub, snapshot());
   const rejoined = connect(matchId + '?compact=1');
   t.after(() => rejoined.ws.terminate());
   assert.deepEqual(await rejoined.wait(evt.SNAPSHOT), snapshot());
@@ -880,11 +906,14 @@ test('the fourth quarter offers a challenge, resolves a scoring run, and AI call
   g.checkDare();
   const dare=g.activeDare;
   assert.equal(dare.durationSec,25);
+  assert.match(dare.rewardText, /能量 \+9$/);
   g.handleCommand({type:cmd.RESOLVE_DARE,payload:{dareId:dare.dareId,accept:true}});
   const star=g.lineups.home[0];
+  star.energy=0;
   g.points(star,3);
   g.points(star,3);
   g.checkDare();
+  assert.equal(star.energy,30.6);
   assert.equal(g.activeDare,null);
   assert.ok(g.timeline.some(e=>e.category==='dare'));
   g.points(star,2);
@@ -1074,7 +1103,7 @@ test('a heavy screen counts once and a fallen guard cannot receive the outlet or
   g.rand = () => 0;
   a.energy = 20;
   resolveCollisions(g.bodies, g);
-  assert.equal(a.energy, 28);
+  assert.equal(a.energy, 24.8);
   assert.deepEqual(g.contacts.map(c => c.kind), ['screen', 'knockdown']);
   assert.deepEqual([g.advanced.home.screenContacts, a.screenBraceTicks, d.knockdownTicks, d.knockdownKind],
     [1, 6, 16, 'screen_hit']);
@@ -2024,6 +2053,18 @@ test('starter energy follows OVR rank and the second-star threshold, while bench
   }
 });
 
+test('fractional energy reaches the exact awakening threshold and caps at 100', () => {
+  const g = game(12);
+  const hero = g.lineups.home[0];
+  hero.energy = 6;
+  for (let i = 0; i < 5; i++) g.points(hero, 2);
+  assert.equal(hero.energy, 60);
+  assert.equal(g.snapshot().players.find(p => p.id === hero.id).skillEnergy, 60);
+  for (let i = 0; i < 4; i++) g.points(hero, 2);
+  assert.equal(hero.energy, 100);
+  g.dispose();
+});
+
 test('possession rewards go to the ten players who earned them, with a stop bonus only on scoreless trips', () => {
   const g = game(12);
   const { home, away } = g.lineups;
@@ -2031,20 +2072,20 @@ test('possession rewards go to the ten players who earned them, with a stop bonu
   g.nextPossession('home', { retained: true });
   assert.ok(g.bodies.every(a => a.energy === 10));
   g.nextPossession('away');
-  assert.ok(home.every(a => a.energy === 16));
-  assert.ok(away.every(a => a.energy === 20));
+  assert.ok(home.every(a => a.energy === 13.6));
+  assert.ok(away.every(a => a.energy === 16));
   g.points(away[0], 2);
-  assert.equal(away[0].energy, 38);
+  assert.equal(away[0].energy, 26.8);
   g.nextPossession('away', { retained: true });
   assert.equal(g.play.scored, true);
   const tired = home[1];
   tired.stamina = 20;
   g.nextPossession('home');
-  assert.equal(tired.energy, 22);
+  assert.equal(tired.energy, 17.2);
   assert.ok(g.benches.home.includes(tired));
   assert.equal(home[1].energy, 45);
-  assert.ok(home.every(a => a === home[1] || a.energy === 22));
-  assert.deepEqual(away.map(a => a.energy), [44, 26, 26, 26, 26]);
+  assert.ok(home.every(a => a === home[1] || a.energy === 17.2));
+  assert.deepEqual(away.map(a => a.energy), [30.4, 19.6, 19.6, 19.6, 19.6]);
   assert.equal(g.play.scored, false);
   g.dispose();
 });
@@ -2058,24 +2099,24 @@ test('assists, steals, blocks and both kinds of rebound stack with only the appl
   g.rand = () => 0;
   g.measureRelease();
   g.settleShot({ made: true, blocked: false, foul: false });
-  assert.deepEqual([p.shooter.energy, passer.ast, passer.energy], [18 + 6, 1, 14 + 6]);
+  assert.deepEqual([p.shooter.energy, passer.ast, passer.energy], [14.4, 1, 12]);
   const steal = g.play.defender, before = steal.energy;
   Object.assign(g.play, { turnover: true, steal: true, reach: false });
   g.release();
-  assert.deepEqual([steal.stl, steal.energy - before], [1, 16 + 6 + 4]);
+  assert.deepEqual([steal.stl, steal.energy], [1, before + 15.6]);
   g.measureRelease();
   const blocker = g.play.defender, initial = blocker.energy;
   g.settleShot({ made: false, blocked: true, foul: false });
-  assert.deepEqual([blocker.blk, blocker.energy - initial], [1, 16]);
+  assert.deepEqual([blocker.blk, blocker.energy], [1, initial + 9.6]);
   const rebounder = g.play.attack[3], energy = rebounder.energy;
   g.play.rebounder = rebounder;
   g.rebound();
-  assert.deepEqual([rebounder.oreb, rebounder.energy - energy, blocker.energy - initial], [1, 12, 16]);
+  assert.deepEqual([rebounder.oreb, rebounder.energy, blocker.energy], [1, energy + 7.2, initial + 9.6]);
   const defender = g.play.defense[2], prior = defender.energy;
   g.play.rebounder = defender;
   g.rebound();
-  assert.deepEqual([defender.dreb, defender.energy - prior], [1, 10 + 6 + 4]);
-  assert.equal(rebounder.energy - energy, 12 + 6);
+  assert.deepEqual([defender.dreb, defender.energy], [1, prior + 12]);
+  assert.equal(rebounder.energy, energy + 10.8);
   g.dispose();
 });
 
@@ -2849,8 +2890,8 @@ test('Desert Camel is available on either side, rewards its defensive stop and r
   }
   awaken(g, player, true);
   assert.equal(g.possession, 'home');
-  assert.ok(g.lineups.home.every(a => a.energy === 26));
-  assert.ok(g.lineups.away.every(a => a.energy === (a === player ? 40 : 30)));
+  assert.ok(g.lineups.home.every(a => a.energy === 23.6));
+  assert.ok(g.lineups.away.every(a => a.energy === (a === player ? 40 : 26)));
   g.dispose();
 });
 
@@ -2937,10 +2978,10 @@ test('a missed awakening skips passive energy only on the ensuing defensive rebo
   advanceTicks(g, g.play.carom.ticks);
   assert.equal(g.possession, 'away');
   assert.equal(hero.energy, 40);
-  assert.ok(g.lineups.home.every(p => p === hero || p.energy === 26));
-  assert.ok(g.lineups.away.every(p => p.energy === 30 + p.dreb * 10));
+  assert.ok(g.lineups.home.every(p => p === hero || p.energy === 23.6));
+  assert.ok(g.lineups.away.every(p => p.energy === 26 + p.dreb * 6));
   g.nextPossession('home');
-  assert.equal(hero.energy, 50);
+  assert.equal(hero.energy, 46);
   g.dispose();
 });
 

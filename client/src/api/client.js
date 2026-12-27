@@ -2,7 +2,7 @@
 // COURT BOSS // REST & WebSocket Full-Stack Client (shared/protocol.js)
 // ============================================================================
 
-import { API_ENDPOINTS, WS_SERVER_EVENTS, WS_CLIENT_COMMANDS } from '@shared/protocol.js';
+import { API_ENDPOINTS, WATCH_LOBBY, WS_SERVER_EVENTS, WS_CLIENT_COMMANDS } from '@shared/protocol.js';
 import { applySnapshotDelta } from '@shared/snapshotDelta.js';
 
 export const ONLINE_TOKEN_KEY = 'court_boss_online_token';
@@ -241,18 +241,28 @@ const onlineEvents = new Map([
   ['notice:new', 'onNoticeNew'],
 ]);
 
-export function connectOnlineSocket(handlers = {}, { token } = {}) {
+export function connectOnlineSocket(handlers = {}, { token = getOnlineToken(), presence = false } = {}) {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  let ws, timer;
+  const url = `${proto}//${window.location.host}/ws/online?compact=1&token=${encodeURIComponent(token)}` +
+    (presence ? '&presence=1' : '');
+  let ws, timer, lobby;
   let closed = false;
   let delay = 1000;
 
+  function syncSubscription() {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: WATCH_LOBBY, payload: { watching: !!lobby } }));
+    }
+  }
+
   function connect() {
-    const authToken = token ?? getOnlineToken();
-    ws = new WebSocket(`${proto}//${window.location.host}/ws/online?compact=1&token=${encodeURIComponent(authToken)}`);
+    ws = new WebSocket(url);
     ws.addEventListener('open', () => {
+      if (closed) return;
       delay = 1000;
+      if (lobby) syncSubscription();
       handlers.onOpen?.();
+      lobby?.onOpen?.();
     });
     ws.addEventListener('message', (ev) => {
       let msg;
@@ -267,13 +277,18 @@ export function connectOnlineSocket(handlers = {}, { token } = {}) {
       const payload = msg.payload ?? msg.data ?? msg;
       try {
         const handler = onlineEvents.get(type);
-        if (handler) handlers[handler]?.(payload);
+        if (handler) {
+          handlers[handler]?.(payload);
+          lobby?.[handler]?.(payload);
+        }
       } finally {
         handlers.onEvent?.(type, payload);
       }
     });
     ws.addEventListener('error', (err) => handlers.onError?.(err));
     ws.addEventListener('close', (ev) => {
+      if (closed) return;
+      lobby?.onClose?.(ev);
       handlers.onClose?.(ev);
       if (closed || [4001, 4003, 4401, 4403].includes(ev.code)) return;
       timer = setTimeout(connect, delay);
@@ -282,6 +297,15 @@ export function connectOnlineSocket(handlers = {}, { token } = {}) {
   }
   connect();
   return {
+    watchLobby(listener) {
+      lobby = listener;
+      syncSubscription();
+      return () => {
+        if (lobby !== listener) return;
+        lobby = null;
+        syncSubscription();
+      };
+    },
     send(type, data = {}) {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, ...data, payload: data }));
     },
@@ -303,10 +327,18 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
   let closed = false;
   let retries = 0;
   const queue = [];
+  const pending = new Map();
+  let controlId = 0;
   let recentUltimate;
   let snapshot;
 
-  function dispatch(type, payload) {
+  function dispatch(type, payload, acknowledged = 0) {
+    if (pending.size && (type === WS_SERVER_EVENTS.SNAPSHOT || type === WS_SERVER_EVENTS.DELTA)) {
+      const now = performance.now();
+      for (const [field, request] of pending) {
+        if (request.id <= acknowledged || request.until <= now) pending.delete(field);
+      }
+    }
     switch (type) {
       case WS_SERVER_EVENTS.SNAPSHOT:
         snapshot = payload;
@@ -344,6 +376,7 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
         handlers.onShotEvent?.(payload);
         break;
       case WS_SERVER_EVENTS.FINAL:
+        pending.clear();
         closed = true;
         handlers.onFinal?.(payload);
         break;
@@ -359,7 +392,7 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
       const msg = JSON.parse(ev.data);
       const type = msg.type || msg.event;
       const payload = msg.payload !== undefined ? msg.payload : (msg.data !== undefined ? msg.data : msg);
-      if (type) dispatch(type, payload);
+      if (type) dispatch(type, payload, msg.controlId);
     } catch (err) {
       console.warn('[WS] Failed to parse frame:', err);
     }
@@ -375,6 +408,7 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
     ws.addEventListener('message', receive);
     ws.addEventListener('error', err => handlers.onError?.(err));
     ws.addEventListener('close', ev => {
+      pending.clear();
       handlers.onClose?.(ev);
       if (closed || ![1006, 1012, 1013].includes(ev.code)) return;
       // Commands that were valid before a disconnect may be stale after a new possession.
@@ -389,7 +423,13 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
 
   function send(type, data = {}) {
     if (closed || retries) return;
-    const body = JSON.stringify({ type, ...data, payload: data });
+    let id;
+    if (type === WS_CLIENT_COMMANDS.SET_SPEED || type === WS_CLIENT_COMMANDS.SET_TACTICS) {
+      id = ++controlId;
+      const until = performance.now() + 2000;
+      for (const [field, value] of Object.entries(data)) pending.set(field, { id, value, until });
+    }
+    const body = JSON.stringify({ type, ...data, payload: data, controlId: id });
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(body);
     } else if (ws.readyState === WebSocket.CONNECTING) {
@@ -399,6 +439,9 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
 
   return {
     send,
+    pendingControl(field) {
+      return pending.get(field)?.value;
+    },
     setSpeed(speed) {
       send(WS_CLIENT_COMMANDS.SET_SPEED, { speed });
     },

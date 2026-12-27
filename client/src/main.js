@@ -6,7 +6,7 @@ import './styles/tokens.css';
 import './styles/components.css';
 import './styles/views.css';
 
-import { api, setOnlineToken, clearOnlineToken } from './api/client.js';
+import { api, connectOnlineSocket, ONLINE_TOKEN_KEY, setOnlineToken, clearOnlineToken } from './api/client.js';
 import { courtSfx } from './audio/courtSoundEngine.js';
 import { createLobbyView, mountParallaxStage, warmLobbyCards } from './views/lobbyView.js';
 import { escapeHtml, normalizeTeam, triggerComicCutin, triggerComicPop } from './views/coreHelpers.js';
@@ -134,6 +134,56 @@ function mountGlobalDareModal(modalEl) {
   });
 
   return { open, close };
+}
+
+function createChallengeBanner(ctx) {
+  const pending = new Map();
+  const banner = document.createElement('aside');
+  banner.className = 'site-challenge';
+  banner.setAttribute('aria-live', 'polite');
+  banner.innerHTML = `<strong></strong><button class="btn-racing">查看约战</button>
+    <button class="btn-paper">拒绝</button>`;
+  const [view, reject] = banner.querySelectorAll('button');
+  view.onclick = () => ctx.navigate('online');
+  reject.onclick = async () => {
+    const id = pending.keys().next().value;
+    if (!id) return;
+    reject.disabled = true;
+    try {
+      await api.onlineRespondChallenge(id, false);
+      pending.delete(id);
+      render();
+    } catch (err) {
+      if (pending.has(id)) triggerComicPop(err.message, null, 'red');
+    } finally {
+      reject.disabled = false;
+    }
+  };
+
+  function render() {
+    const invite = pending.values().next().value;
+    if (!invite || ctx.inOnlineView()) return banner.remove();
+    banner.querySelector('strong').textContent = '⚡ ' + invite.challengerClub + ' 向你发起挑战！';
+    if (!banner.isConnected) document.body.appendChild(banner);
+  }
+
+  return {
+    render,
+    clear() {
+      pending.clear();
+      banner.remove();
+    },
+    onChallengeIncoming(payload) {
+      const challenge = payload.challenge ?? payload;
+      if (!ctx.inOnlineView() && !pending.has(challenge.id)) courtSfx.challengeIncoming();
+      pending.set(challenge.id, challenge);
+      render();
+    },
+    onChallengeResolved({ challengeId }) {
+      pending.delete(challengeId);
+      render();
+    },
+  };
 }
 
 function bootstrap() {
@@ -306,6 +356,14 @@ function bootstrap() {
     authCover.replaceChildren();
     authCoverActive = false;
     appBooted = true;
+    ctx.presence = connectOnlineSocket({
+      onChallengeIncoming: challenges.onChallengeIncoming,
+      onChallengeResolved: challenges.onChallengeResolved,
+      onClose({ code }) {
+        challenges.clear();
+        if ([4001, 4003, 4401, 4403].includes(code)) ctx.logoutOnline('登录已失效，请重新登录。');
+      },
+    }, { presence: true });
     document.body.classList.remove('is-auth-gated');
     routeFromHash();
     if (location.hash !== '#lobby') ctx.refreshLeagueState().catch(() => {});
@@ -322,12 +380,16 @@ function bootstrap() {
   }
 
   const ctx = {
+    inOnlineView: () => currentView === 'classic',
     getOnlineUser: () => onlineUser,
     setOnlineUser(next) {
       onlineUser = next || null;
       syncClubPill(onlineUser);
     },
     logoutOnline(message = '') {
+      ctx.presence?.close();
+      ctx.presence = null;
+      challenges.clear();
       api.onlineLogout().catch(() => {});
       clearOnlineToken();
       // Retire pending navigation, data callbacks and the current room before relocking.
@@ -432,6 +494,7 @@ function bootstrap() {
     },
   };
 
+  const challenges = createChallengeBanner(ctx);
   const views = {
     lobby: createLobbyView(document.querySelector('#view-lobby'), ctx),
   };
@@ -459,6 +522,7 @@ function bootstrap() {
       }
       activeToken = token;
       currentView = id;
+      challenges.render();
       courtSfx.setScene(id);
       navBtns.forEach((btn) => {
         const active = btn.dataset.view === id;
@@ -524,6 +588,13 @@ function bootstrap() {
   }
   window.addEventListener('hashchange', () => {
     if (!authCoverActive && ctx.getOnlineUser()) routeFromHash();
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key === ONLINE_TOKEN_KEY || (event.key === null && onlineUser)) location.reload();
+  });
+  window.addEventListener('pagehide', () => ctx.presence?.close());
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) location.reload();
   });
   restoreSession();
   if (!location.hash || location.hash === '#lobby') warmLobbyCards();

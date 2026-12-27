@@ -235,6 +235,7 @@ function moodMeta(mood) {
 
 export function createLiveMatchView(root, ctx) {
   let renderer = null;
+  let initializing = null;
   let socket = null;
   let matchId = null;
   let latestSnap = null;
@@ -938,7 +939,12 @@ export function createLiveMatchView(root, ctx) {
 
   function myTactics() {
     const tactics = latestSnap?.activeTactics;
-    return tactics?.[mySide] || (mySide === 'home' ? tactics : null) || {};
+    const active = tactics?.[mySide] || (mySide === 'home' ? tactics : null) || {};
+    return {
+      offensePlay: socket?.pendingControl('offensePlay') ?? active.offensePlay,
+      defenseScheme: socket?.pendingControl('defenseScheme') ?? active.defenseScheme,
+      intensity: socket?.pendingControl('intensity') ?? active.intensity,
+    };
   }
 
   function myBench() {
@@ -972,13 +978,11 @@ export function createLiveMatchView(root, ctx) {
 
   function resumeMatch() {
     closeTimeout();
-    if (typeof socket?.resumeMatch === 'function') socket.resumeMatch();
-    else socket?.send?.('coach:resume', {});
     if (canControlSpeed()) {
       const nextSpeed = Math.max(1, lastLiveSpeed || 1);
       setLiveSpeed(nextSpeed);
-      socket?.setSpeed?.(nextSpeed);
-    }
+      socket?.setSpeed(nextSpeed);
+    } else socket?.resumeMatch();
   }
 
   function createTimeoutRow(list) {
@@ -1083,7 +1087,7 @@ export function createLiveMatchView(root, ctx) {
 
   function renderTimeout() {
     const snap = latestSnap || {};
-    const timeout = snap.status === 'timeout';
+    const timeout = snap.status === 'timeout' && !(socket?.pendingControl('speed') > 0);
     const open = dom.timeout.classList.contains('open');
     if (finalReportId || snap.status === 'final' ||
         (snap.status === 'live' && (snap.speed ?? currentSpeed) > 0 && !manualPauseOpen)) {
@@ -1191,16 +1195,16 @@ export function createLiveMatchView(root, ctx) {
     ];
   }
 
-  function applySnapshotToRenderer(snap) {
-    if (!renderer || !snap) return;
-    renderer.applySnapshot({
+  function rendererSnapshot(snap) {
+    if (!snap) return null;
+    return {
       ...snap,
       // Never let an old snapshot restart a locally skipped sequence during GPU startup.
       activeUltimate: handledUltimates.has(snap.activeUltimate?.ultEventId) && !activeUltimate
         ? null : snap.activeUltimate,
       homeColor: snap.homeColor || snap.homeTeam?.color || homeTeam.primaryColor || '#e2311f',
       awayColor: snap.awayColor || snap.awayTeam?.color || awayTeam.primaryColor || '#1b56e0',
-    });
+    };
   }
 
   function renderMiniFormationPad(playId) {
@@ -1639,7 +1643,7 @@ export function createLiveMatchView(root, ctx) {
       setText(dom.sbHomeName, homeName);
       setText(dom.sbAwayName, awayName);
     }
-    if (!manualPauseOpen && snap.speed != null) setLiveSpeed(Number(snap.speed));
+    if (!manualPauseOpen && snap.speed != null) setLiveSpeed(socket?.pendingControl('speed') ?? Number(snap.speed));
     if (currentSpeed >= 4 || snap.simToEnd || snap.status === 'final') {
       if (activeUltimate) ultimateOverlay.skip();
     } else if (snap.activeUltimate?.ultEventId) {
@@ -1760,7 +1764,8 @@ export function createLiveMatchView(root, ctx) {
       const y = Number(sp.headY ?? sp.y ?? 0);
       toggle(el, 'is-carrier', !!sp.hasBall || String(latestSnap?.ball?.carrierId) === id);
       toggle(el, 'side-away', (sp.side || player.side) === 'away');
-      el.style.transform = `translate3d(${x}px, ${(y - 8).toFixed(1)}px, 0) translate(-50%, -100%)`;
+      const transform = `translate3d(${x}px, ${(y - 8).toFixed(1)}px, 0) translate(-50%, -100%)`;
+      if (changed(el, 'transform', transform)) el.style.transform = transform;
     }
     if (nameplatePool.size > snapById.size) {
       for (const [id, el] of nameplatePool) {
@@ -1899,7 +1904,7 @@ export function createLiveMatchView(root, ctx) {
       },
       onSnapshot(snap) {
         if (!current()) return;
-        applySnapshotToRenderer(snap);
+        renderer?.applySnapshot(rendererSnapshot(snap));
         applySnapshotToHud(snap);
       },
       onUltimate(ev) {
@@ -1979,7 +1984,8 @@ export function createLiveMatchView(root, ctx) {
         cameraMode,
         onFrame: handleRendererFrame,
       });
-      await instance.init(latestSnap);
+      initializing = instance;
+      await instance.init(latestSnap, () => rendererSnapshot(latestSnap));
       instance.setSoundMuted(courtSfx.isMuted());
       if (!current()) {
         instance.dispose();
@@ -1989,7 +1995,6 @@ export function createLiveMatchView(root, ctx) {
       renderer.setCameraMode(cameraMode);
       renderer.setPlateMode(plateMode);
       renderer.setRisograph(risograph);
-      applySnapshotToRenderer(latestSnap);
       if (activeUltimate) driveUltimate(activeUltimate);
     } catch (err) {
       instance?.dispose();
@@ -1997,10 +2002,14 @@ export function createLiveMatchView(root, ctx) {
       renderer = null;
       console.error('[LiveMatch] MatchRenderer3D init error:', err);
       dom.canvasHost.innerHTML = `<div class="hud-render-error">3D 球场初始化失败 · ${escapeHtml(err.message)}</div>`;
+    } finally {
+      if (initializing === instance) initializing = null;
     }
   }
 
   function unmount() {
+    initializing?.dispose();
+    initializing = null;
     courtSfx.resetMatchState();
     closeAllComicSelects();
     document.body.classList.remove('is-live-match');

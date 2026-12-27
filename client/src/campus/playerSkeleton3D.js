@@ -560,7 +560,7 @@ function offset(d, a, b, t, u, h, ok) {
 }
 
 export function blendSnapshotPlayer(prev, next, t, h = 1 / 15, out) {
-  if (!prev || !next || idOf(prev) !== idOf(next) || h <= 0 || h > 0.3 || t >= 1) return next;
+  if (!prev || !next || idOf(prev) !== idOf(next) || h <= 0 || h > 8 / 15 || t >= 1) return next;
   const px = prev.simX ?? prev.x,
     pz = prev.simZ ?? prev.z;
   const x = (next.simX ?? next.x) - px,
@@ -608,7 +608,6 @@ function spin(bone, axis, angle) {
   bone.quaternion.premultiply(
     delta.copy(parent).invert().multiply(tilt.setFromAxisAngle(axis, angle)).multiply(parent)
   );
-  bone.updateMatrixWorld(true);
 }
 
 // Resize once, before the original texture has ever been uploaded to WebGL.
@@ -687,6 +686,7 @@ export class PlayerSkeleton3D {
     this.morphs = new Map();
     this.morphSun = new V(-0.38, 0.8, 0.47).normalize();
     this.blendedSample = {};
+    this.segmentStart = {};
     this.moveOptions = { mirror: false, cut: false, weight: 1 };
     if (!assets) {
       this.ownedGeometry = geometry ? null : uniformGeometry();
@@ -785,6 +785,7 @@ export class PlayerSkeleton3D {
       l.offset.setScalar(0);
     }
     this.prevSample = null;
+    this.renderedSample = null;
   }
 
   setIdentity(p, teamColorOverride, secondaryColorOverride) {
@@ -912,7 +913,7 @@ export class PlayerSkeleton3D {
     }
   }
 
-  sync(p, ball, first, speed = 1, teamColor, secondaryColor) {
+  sync(p, ball, first, speed = 1, teamColor, secondaryColor, newStep = true) {
     const changed = this.playerId !== idOf(p);
     if (changed) this.reset();
     this.setIdentity(p, teamColor, secondaryColor);
@@ -921,7 +922,19 @@ export class PlayerSkeleton3D {
     const jump =
       first || changed || (!this.cinema && Math.hypot(x - this.x, z - this.z) > (12 * max(1, speed)) / 15 + 0.14);
     if (jump) this.resetMotion();
-    this.prevSample = jump ? null : this.sample;
+    if (newStep && this.renderedSample && !jump) {
+      const last = this.renderedSample;
+      const start = this.prevSample = this.segmentStart;
+      start.id = this.playerId;
+      start.x = this.simX;
+      start.z = this.simZ;
+      start.y = last.y;
+      start.vx = last.vx;
+      start.vz = last.vz;
+      start.facing = last.facing;
+      start.action = this.sample?.action;
+      start.knockdownProgress = last.knockdownProgress;
+    }
     this.sample = p;
     this.defRole = p.defRole ?? null;
     this.x = x;
@@ -1125,11 +1138,15 @@ export class PlayerSkeleton3D {
       k * (0.018 + 0.017 * cos(4 * PI * (this.phi - GAIT.mid)));
     this.hip.position.y -= drop;
     this.hip.position.x += shift * 0.086;
-    this.root.updateMatrixWorld(true);
+    // During posing only refresh the ancestors read by the next rotation.
+    // follow() propagates the final pose to the legs before foot placement.
+    this.hip.parent.updateWorldMatrix(true, false);
     const forward = F.x * sy + F.z * cy,
       lateral = F.x * cy - F.z * sy,
       bank = F.rev * clamp(lateral * 2 + this.ys * 0.07, -1, 1);
     if (bank) spin(this.hip, up, 0.12 * bank);
+    this.hip.updateWorldMatrix(false, false);
+    this.spine.parent.updateWorldMatrix(false, false);
     axis.set(cy, 0, -sy);
     const hitSide = this.hitX * cy - this.hitZ * sy;
     const lean = this.freeThrow ? 0.06 + 0.09 * this.ftDip - 0.065 * this.ftLift :
@@ -1149,13 +1166,17 @@ export class PlayerSkeleton3D {
       0.33 * hitSide + 0.15 * this.recoil - 0.43 * (this.cinema?.elbowStrike || 0) +
       (post ? 0.42 : shoot ? 0.16 * (this.ballHand === 'R' ? 1 : -1) : 0) +
       clamp(ballYaw * 0.24, -0.26, 0.26) * this.roleW;
+    this.spine.updateWorldMatrix(false, false);
     spin(this.chest, up, twist);
+    this.chest.updateMatrixWorld(true);
     if (action === 'dunk' && this.jumpHeight > 0.14) {
       const tuckW = sat((this.jumpHeight - 0.14) / 0.45);
       axis.set(cy, 0, -sy);
       for (let j = 0; j < 2; j++) {
         // A positive rotation about local X carries a downward shin back toward -Z.
+        this.legs[j][0].parent.updateWorldMatrix(false, false);
         spin(this.legs[j][0], axis, -(j ? 0.34 : 0.20) * tuckW);
+        this.legs[j][0].updateWorldMatrix(false, false);
         spin(this.legs[j][1], axis, (j ? 0.58 : 0.44) * tuckW);
       }
     }
@@ -1169,6 +1190,7 @@ export class PlayerSkeleton3D {
     this.look = damp(this.look, far < 0.35 ? 0 : clamp(yaw, -range, range) * (abs(yaw) > 2.4 ? 0.35 : 1), 8, dt);
     this.pitch = damp(this.pitch, clamp(atan2(vec.y - (ball.y ?? ball[1]), far), -0.55, 0.42) - lean * 0.62, 9, dt);
     spin(this.neck, up, 0.45 * this.look);
+    this.neck.updateWorldMatrix(false, false);
     spin(this.head, up, 0.55 * this.look);
     spin(this.neck, axis.set(cy, 0, -sy), this.pitch);
   }
@@ -1430,12 +1452,14 @@ export class PlayerSkeleton3D {
       : 1;
     if (k < 1) this.hip.position.lerp(this.lastHip, 1 - k);
     this.lastHip.copy(this.hip.position);
+    const maxAngle = dt * 23;
+    const threshold = cos(min(PI, max(1e-5, maxAngle)) / 2);
     for (let i = 0; i < this.bones.length; i++) {
       const q = this.bones[i].quaternion,
         last = this.lastPose[i];
       if (!this.cut) {
-        const angle = last.angleTo(q);
-        const amount = min(k, angle > 1e-5 ? (dt * 23) / angle : 1);
+        const dot = abs(last.dot(q));
+        const amount = dot < threshold ? min(k, maxAngle / (2 * Math.acos(dot))) : k;
         if (amount < 1) q.slerp(last, 1 - amount);
       }
       last.copy(q);
@@ -1443,7 +1467,7 @@ export class PlayerSkeleton3D {
     this.lastAction = poseKey;
     this.lastRole = role;
     this.lastHand = hand;
-    this.root.updateMatrixWorld(true);
+    this.hip.updateMatrixWorld(true);
   }
 
   sole(j) {
@@ -1695,16 +1719,17 @@ export class PlayerSkeleton3D {
     this.root.updateMatrixWorld(true);
   }
 
-  update(dt, time, v, sun, ball, phase = 1, sample = this.sample) {
+  update(dt, time, v, sun, ball, phase = 1, sample = this.sample, lead = 0) {
     const o = this.cinema,
       a = o?.action ?? this.action,
       t = o?.actionTime ?? (this.age += dt);
     const root = this.root;
     this.floorY = v.floorY;
-    this.simX = sample?.simX ?? sample?.x ?? this.x;
-    this.simZ = sample?.simZ ?? sample?.z ?? this.z;
     const velX = sample?.vx ?? this.vx,
       velZ = sample?.vz ?? this.vz;
+    if (a === 'knockdown' || a === 'get_up' || a === 'free_throw_prep' || a === 'free_throw_shot') lead = 0;
+    this.simX = (sample?.simX ?? sample?.x ?? this.x) + velX * lead;
+    this.simZ = (sample?.simZ ?? sample?.z ?? this.z) + velZ * lead;
     const sx = abs(this.simX) > 12.425 ? 1 : (v.length * 0.5 - 1.575) / 12.425,
       sz = v.width / 15;
     let vx = v.alongX ? velX * sx : velZ * sz,
@@ -1905,16 +1930,10 @@ export class PlayerSkeleton3D {
 }
 
 export class PlayerRigManager {
-  constructor(scene, gradient, initial) {
+  constructor(scene) {
     this.cache = new OutfitCache();
-    const lineup = initial?.players;
-    const first = Array.isArray(lineup) ? lineup : [...(lineup?.home || []), ...(lineup?.away || [])];
-    const geo = (this.geometry = assets ? null : uniformGeometry());
-    this.players = Array.from({ length: 10 }, (_, i) => {
-      const p = new PlayerSkeleton3D(i, geo, gradient, this.cache, first[i]);
-      scene.add(p.root);
-      return p;
-    });
+    this.geometry = assets ? null : uniformGeometry();
+    this.players = [];
     const batch = (g, m) => {
       const mesh = new T.InstancedMesh(g.rotateX(-PI / 2), new T.MeshBasicMaterial(m), 10);
       mesh.frustumCulled = false;
@@ -1940,7 +1959,32 @@ export class PlayerRigManager {
     };
   }
 
-  sync(s, b, first) {
+  async prepareLineup(scene, gradient, initial, renderer, yieldTask) {
+    const lineup = initial?.players;
+    const first = Array.isArray(lineup) ? lineup : [...(lineup?.home || []), ...(lineup?.away || [])];
+    for (let i = 0; i < 10; i++) {
+      const side = i < 5 ? 'home' : 'away';
+      const team = initial?.[side + 'Team'];
+      const row = first[i];
+      const player = row && {
+        ...row,
+        teamColor: team?.primaryColor || initial[side + 'Color'] || team?.color || row.teamColor,
+        secondaryColor: team?.secondaryColor || row.secondaryColor,
+      };
+      const rig = new PlayerSkeleton3D(i, this.geometry, gradient, this.cache, player);
+      this.players.push(rig);
+      scene.add(rig.root);
+      await yieldTask();
+      // Upload the hand-painted mipmaps one player at a time, before the
+      // first render would otherwise upload all ten outfits in one task.
+      if (rig.outfit) {
+        for (const map of Object.values(rig.outfit.maps)) renderer.initTexture(map);
+        await yieldTask();
+      }
+    }
+  }
+
+  sync(s, b, first, newStep) {
     const list = s.players,
       flat = Array.isArray(list),
       home = flat ? list : list.home,
@@ -1959,20 +2003,21 @@ export class PlayerRigManager {
       const info = visitor ? s.awayTeam : s.homeTeam;
       const teamColor = info?.primaryColor || team || r.teamColor;
       const secondaryColor = info?.secondaryColor || r.secondaryColor;
-      p.sync(r, b, first, s.speed, teamColor, secondaryColor);
+      p.sync(r, b, first, s.speed, teamColor, secondaryColor, newStep);
       if (p.hasBall) carrier = p;
     }
     return carrier;
   }
 
-  update(dt, time, v, sun, ball, phase, prevSnap, snap, snapElapsed = 0, cinemaDt = dt) {
+  update(dt, time, v, sun, ball, phase, progress = 1, span = 0, cinemaDt = dt) {
     const { rings, shadows, players } = this;
     const shadowAlpha = shadows.geometry.attributes.aShadowAlpha;
     for (let i = 0; i < 10; i++) {
       const p = players[i];
-      const h = (snap?.speed || 1) / 15;
-      const sample = prevSnap && snap ? blendSnapshotPlayer(p.prevSample, p.sample, snapElapsed * 15, h, p.blendedSample) : p.sample;
-      p.update(p.cinema ? cinemaDt : dt, time, v, sun, ball, phase, sample);
+      const sample = blendSnapshotPlayer(p.prevSample, p.sample, progress, span, p.blendedSample);
+      p.renderedSample = sample;
+      const lead = progress > 1 && p.prevSample && !p.cinema ? (progress - 1) * span : 0;
+      p.update(p.cinema ? cinemaDt : dt, time, v, sun, ball, phase, sample, lead);
       temp.copy(p.root.position);
       temp.y = v.floorY + 0.018;
       if (!p.root.visible) {

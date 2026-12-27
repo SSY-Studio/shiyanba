@@ -1,7 +1,7 @@
 import '../styles/classic.css';
 import { POSITIONS, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, LNSY_VENUES, SHIYAN_24, getUltimateForPlayer } from '@shared/basketball-constants.js';
 import { cardThumbnail, escapeHtml as esc, normalizePlayer, PLAY_DIAGRAMS, triggerComicPop } from './helpers.js';
-import { api, connectOnlineSocket } from '../api/client.js';
+import { api } from '../api/client.js';
 import { courtSfx } from '../audio/courtSoundEngine.js';
 
 const venues = { lnsy_j_east: '东场 J-East', lnsy_j_west: '西场 J-West', lnsy_l_ne: '灯光 L-NE' };
@@ -907,7 +907,8 @@ function createRoomController(root, { solo, user, connected, launch, back, repor
       if (!awaitingRoster && !ids) {
         ids = [...room.me.starterIds, ...room.me.benchIds];
         plan = { ...room.me.tactics };
-        import('../campus/matchRenderer3D.js').then(view => view.warmCourt(venue, signal)).catch(() => {});
+        const lineup = { players: room.seats.flatMap(seat => team(seat.starterIds)) };
+        import('../campus/matchRenderer3D.js').then(view => view.warmCourt(venue, signal, lineup)).catch(() => {});
       }
       locked ||= room.me.ready;
     }
@@ -1111,19 +1112,12 @@ export function createClassicView(root, ctx) {
     const me = ctx.getOnlineUser?.();
     if (!me || !api.getOnlineToken()) return ctx.logoutOnline?.();
     let viewMode = 'hub', tab = 'lobby';
-    let user = club(me), socket, room, preset, rankings, invites;
+    let user = club(me), room, preset, rankings, invites;
     let connected = false, launching = false, loading = false;
     let generated = [], revision = 0, tabRequest = 0;
     let cancelled, fuseStart;
     const pending = new Set();
     const hubData = { clubs: [], incoming: [], outgoing: null, notices: [], activeRoom: null };
-
-    function closeSocket() {
-      const current = socket;
-      socket = null;
-      connected = false;
-      current?.close();
-    }
 
     function clearScreen() {
       room?.stop();
@@ -1136,7 +1130,7 @@ export function createClassicView(root, ctx) {
     dispose = () => {
       scope.abort();
       clearInterval(clock);
-      closeSocket();
+      unwatch();
       clearScreen();
     };
 
@@ -1284,8 +1278,8 @@ export function createClassicView(root, ctx) {
       tab = 'lobby';
       loading = !hubData.clubs.length;
       draw();
-      if (!socket) connect();
-      return refreshLobby();
+      // The first subscription supplies a fresh lobby, including any pending invites.
+      if (!connected || hubData.clubs.length) return refreshLobby();
     }
 
     function back(message) {
@@ -1339,26 +1333,19 @@ export function createClassicView(root, ctx) {
     }
 
     function connect() {
-      const current = () => !signal.aborted && socket === connection;
-      const connection = connectOnlineSocket({
+      connected = ctx.presence.readyState === WebSocket.OPEN;
+      return ctx.presence.watchLobby({
         onOpen() {
-          if (!current()) return;
           connected = true;
           draw();
           if (viewMode === 'online_room') room.sync();
-          else if (viewMode === 'hub') refreshLobby();
         },
-        onClose(ev) {
-          if (!current()) return;
-          if ([4001, 4003, 4401, 4403].includes(ev.code)) return ctx.logoutOnline?.('登录已失效，请重新登录。');
+        onClose() {
           connected = false;
           draw();
         },
-        onLobbyUpdate(data) {
-          if (current()) mergeLobby(data);
-        },
+        onLobbyUpdate: mergeLobby,
         onChallengeIncoming(data) {
-          if (!current()) return;
           const c = challenge(data);
           if (!hubData.incoming.some((item) => item.id === c.id)) courtSfx.challengeIncoming();
           hubData.incoming = [c, ...hubData.incoming.filter((x) => x.id !== c.id)];
@@ -1366,7 +1353,6 @@ export function createClassicView(root, ctx) {
           draw();
         },
         onChallengeResolved(raw) {
-          if (!current()) return;
           const data = fields(raw);
           const id = challenge(data).id;
           hubData.incoming = hubData.incoming.filter((c) => c.id !== id);
@@ -1380,7 +1366,6 @@ export function createClassicView(root, ctx) {
           refreshLobby();
         },
         onRoomUpdate(data) {
-          if (!current()) return;
           const next = data.room ?? data;
           if (viewMode === 'online_room') room.update(data);
           else if (roomIdOf(next) === roomIdOf(hubData.activeRoom)) {
@@ -1389,7 +1374,7 @@ export function createClassicView(root, ctx) {
           }
         },
         onRoomMatchStart(raw) {
-          if (!current() || viewMode === 'solo_room') return;
+          if (viewMode === 'solo_room') return;
           const data = fields(raw);
           const active = fields(data.room ?? hubData.activeRoom);
           const match = { ...data, phase: 'match' };
@@ -1397,14 +1382,12 @@ export function createClassicView(root, ctx) {
           enterRoom({ ...active, ...match });
         },
         onNoticeNew(data) {
-          if (!current()) return;
           const item = notice(data.notice ?? data);
           hubData.notices = [item, ...hubData.notices.filter((n) => n.id !== item.id)];
           triggerComicPop('📰 收到新离线友谊赛战报');
           draw();
         },
       });
-      socket = connection;
     }
 
     const clock = setInterval(() => {
@@ -1580,6 +1563,7 @@ export function createClassicView(root, ctx) {
       });
     });
 
+    const unwatch = connect();
     return hub();
   }
 

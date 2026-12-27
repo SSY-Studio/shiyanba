@@ -2,7 +2,7 @@ import { STATUS_CODES } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { WS_CLIENT_COMMANDS as commands, WS_SERVER_EVENTS as events } from '../../../shared/protocol.js';
 import { fail } from '../db/store.js';
-import { authenticate } from '../engine/onlineAuth.js';
+import { authenticate, extractToken } from '../engine/onlineAuth.js';
 import { snapshotDelta } from './snapshotDelta.js';
 
 function reject(socket, status) {
@@ -30,11 +30,13 @@ export function matchSockets(server, manager, { db, onlineHub } = {}) {
   });
   server.on('upgrade', (request, socket, head) => {
     const [path, query] = request.url.split('?', 2);
-    const compact = new URLSearchParams(query).get('compact') === '1';
+    const params = new URLSearchParams(query);
+    const compact = params.get('compact') === '1';
     if (path === '/ws/online' && onlineHub) {
       const user = authenticate(db, request, onlineHub);
       if (!user) return reject(socket, 401);
-      return wss.handleUpgrade(request, socket, head, ws => onlineHub.attachOnlineSocket(user, ws, compact));
+      return wss.handleUpgrade(request, socket, head, ws => onlineHub.attachOnlineSocket(user, ws, compact,
+        { watching: params.get('presence') !== '1', token: extractToken(request) }));
     }
     const route = /^\/ws\/match\/([a-zA-Z0-9_-]+)$/.exec(path);
     const game = route && manager.get(route[1]);
@@ -50,21 +52,22 @@ export function matchSockets(server, manager, { db, onlineHub } = {}) {
     wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws, request, game, seatSide, online, compact));
   });
 
-  function encodeFrame(game, previous, current) {
+  function encodeFrame(game, previous, current, controlId) {
     const cached = frames.get(game);
-    if (cached?.current === current && cached.previous === previous) return cached.message;
+    if (!controlId && cached?.current === current && cached.previous === previous) return cached.message;
     const delta = snapshotDelta(previous, current);
     let message = null;
-    if (!delta) message = JSON.stringify({ type: events.SNAPSHOT, payload: current });
-    else if (Object.keys(delta.state).length || Object.keys(delta).length > 1) {
-      message = JSON.stringify({ type: events.DELTA, payload: delta });
+    if (!delta) message = JSON.stringify({ type: events.SNAPSHOT, payload: current, controlId });
+    else if (controlId || Object.keys(delta.state).length || Object.keys(delta).length > 1) {
+      message = JSON.stringify({ type: events.DELTA, payload: delta, controlId });
     }
-    frames.set(game, { previous, current, message });
+    // Acknowledgements belong only to the socket that sent the command.
+    if (!controlId) frames.set(game, { previous, current, message });
     return message;
   }
 
   wss.on('connection', (ws, request, game, seatSide, online, compact) => {
-    let previous;
+    let previous, controlId;
     function send(type,payload) {
       if (ws.readyState!==WebSocket.OPEN) return;
       if (type !== events.SNAPSHOT || game.completed) {
@@ -79,7 +82,8 @@ export function matchSockets(server, manager, { db, onlineHub } = {}) {
         previous = null;
         return;
       }
-      const message = previous ? encodeFrame(game, previous, payload) : JSON.stringify({ type, payload });
+      const message = previous ? encodeFrame(game, previous, payload, controlId) : JSON.stringify({ type, payload, controlId });
+      controlId = undefined;
       if (compact) previous = payload;
       if (message) ws.send(message);
     }
@@ -99,6 +103,7 @@ export function matchSockets(server, manager, { db, onlineHub } = {}) {
     ws.on('message',raw=>{
       try {
         const msg = JSON.parse(raw.toString('utf8'));
+        if (Number.isSafeInteger(msg?.controlId) && msg.controlId > 0) controlId = msg.controlId;
         const data = msg?.payload ?? msg?.data ?? msg;
         if (online && (msg?.type === commands.SIM_TO_END ||
             (msg?.type === commands.SET_SPEED && data.speed !== 1))) {

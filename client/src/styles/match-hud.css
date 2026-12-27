@@ -2378,6 +2378,12 @@
     radial-gradient(#fbf0d91a 1.5px, transparent 1.8px) 5px 5px / 10px 10px,
     linear-gradient(115deg, var(--ult-ink), var(--ink-deep));
 }
+/* These layers exist only during the cut-in. Composite the moving ink plates
+   independently so a moving figure doesn't repaint its full-screen backdrop. */
+.ult-hero, .ult-eyecatch img, .ult-burst, .ult-speedlines, .ult-number {
+  will-change: transform;
+  backface-visibility: hidden;
+}
 .ult-eyecatch {
   position: absolute;
   left: -6%;
