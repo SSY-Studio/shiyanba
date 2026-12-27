@@ -1,6 +1,6 @@
 import { randomUUID, randomInt } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { canonicalPlayerId, COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, MATCH_RULES as rules, getUltimateForPlayer }
+import { canonicalPlayerId, COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, MATCH_RULES as rules, getUltimateForPlayer, possessionTempo }
   from '../../../shared/basketball-constants.js';
 import { WS_SERVER_EVENTS as events, WS_CLIENT_COMMANDS as commands } from '../../../shared/protocol.js';
 import { team, roster, teamInfo, tactics, meta, fail, decode } from '../db/store.js';
@@ -274,7 +274,7 @@ export class MatchEngine extends EventEmitter {
     const defender=defense[shooter.slot];
     const realRemaining=Math.max(2,Math.ceil(this.remaining/rules.clockTimeScale));
     const quick=oreb || realRemaining<24;
-    const tempo=clamp((analysis.pace/96)**0.65,0.81,1.23);
+    const tempo=possessionTempo(analysis.pace);
     const duration=(oreb?14:fast?42:61)+(rand()-0.5)*(oreb?6:10);
     const stall=rand()<0.008 && !quick;
     const releaseAt=Math.max(1,Math.min(realRemaining-1,stall?125:Math.min(74,Math.round(duration/tempo))));

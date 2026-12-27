@@ -34,11 +34,12 @@ export const API_ENDPOINTS = {
   ONLINE_ADMIN_INVITES: '/api/online/admin/invites',
   ONLINE_ADMIN_INVITES_GEN: '/api/online/admin/invites/generate',
   ONLINE_LOBBY: '/api/online/lobby',
-  ONLINE_CHALLENGE: '/api/online/challenge',
+  ONLINE_CHALLENGE: '/api/online/challenge', // Server draws venueId and plateMode for both sides.
   ONLINE_CHALLENGE_RESPOND: '/api/online/challenge/:challengeId/respond',
   ONLINE_ROOMS: '/api/online/rooms/:roomId',
   ONLINE_ROOM_ACTION: '/api/online/rooms/:roomId/action',
   ONLINE_LEADERBOARD: '/api/online/leaderboard',
+  ONLINE_HISTORY: '/api/online/history', // GET ?page=1 -> { matches, page, pages, total } for this club
   ONLINE_H2H: '/api/online/h2h/:targetUserId',
   ONLINE_NOTICES_READ: '/api/online/notices/read',
 

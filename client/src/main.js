@@ -242,6 +242,7 @@ function bootstrap() {
   }
 
   function openAuthCover(message = '', retry = false) {
+    courtSfx.setScene('auth');
     document.body.classList.add('is-auth-gated');
     document.body.dataset.theme = 'crimson';
     authCoverActive = true;
@@ -257,7 +258,7 @@ function bootstrap() {
         <span class="sticker-tag">🔥 实名球队 · 真人实时 PvP · 离线 AI 守擂!!</span>
       </div>
       <section class="ink-dock auth-dock">
-        <h2>主帅通道 <span>CLUB ACCESS</span></h2>
+        <h2>主帅通道 <button type="button" class="sound-control" data-court-sound></button></h2>
         <nav class="para-tabs" aria-label="球队账号">
           <button type="button" class="para-tab" data-auth="login">球队登录</button>
           <button type="button" class="para-tab" data-auth="register">邀请码注册</button>
@@ -265,6 +266,7 @@ function bootstrap() {
         <form></form>
       </section>`;
     authCover.hidden = false;
+    courtSfx.syncButtons();
     window.scrollTo(0, 0);
     stopCoverParallax?.();
     stopCoverParallax = mountParallaxStage({
@@ -397,7 +399,6 @@ function bootstrap() {
       loadingView = false;
       views[currentView]?.unmount?.();
       currentView = null;
-      courtSfx.setScene('auth');
       inspectModal?.close();
       dareModal.close();
       ctx.setOnlineUser(null);
@@ -524,6 +525,7 @@ function bootstrap() {
       currentView = id;
       challenges.render();
       courtSfx.setScene(id);
+      courtSfx.syncButtons();
       navBtns.forEach((btn) => {
         const active = btn.dataset.view === id;
         btn.classList.toggle('active', active);

@@ -63,6 +63,7 @@ flowchart LR
 | 分组 | 方法 & 路径 | 职责与核心返回体 |
 |---|---|---|
 | 联机登录 | `POST /api/online/login` | 使用 `{ clubName, password }` 登录，球队名去除首尾空格后匹配。教练名用于展示。 |
+| 联机对战记录 | `GET /api/online/history?page=1` | 按当前登录球队查主客场已结算的真人及 AI 守擂比赛，按完赛时间倒序每页 10 场。返回 `{ matches, page, pages, total }`，点击后按 `matchId` 读取完整赛后战报。 |
 | 联赛赛季 | `GET /api/league/state` | `{ season, day, userTeamId, teams, standings, nextGame, news, recentMatches }` |
 | 联赛赛季 | `POST /api/league/advance` | 模拟当日 AI 比赛并推进日程，返回最新联赛态 |
 | 联赛赛季 | `POST /api/league/reset` | 重置 SQLite 回到初始赛季并重播种子数据 |
@@ -134,6 +135,7 @@ flowchart LR
      `physicsTick` 为累计物理步数，教练指令回包和暂停可重复同一步。客户端按实际到包间隔平滑播放，重复步只同步状态，旧快照缺少此字段时按倍速估算步长。迟包时球员水平位置最多预测 25 毫秒，进球、落点和动作仍由服务端决定。
      - 比赛连接加 `?compact=1` 后，首帧、换人、积压恢复和终场发送完整快照。其余帧使用 `match:delta`，跳过完全相同的状态。按同一连接的接收顺序，用 `state` 覆盖顶层字段，按数组下标合并 `players/homeBench/awayBench` 中的球员字段，按字段合并 `liveAnalytics`。嵌套值整体替换。重连重新建立基准。
      - 联机大厅连接加 `compact=1` 时，若该用户的所有连接都支持精简格式，`room:update` 的 `pool` 返回剩余球员 ID 列表。联机房间操作请求可用 `compact: true` 获取同一格式。完整资料来自共享球员表或初始房间，客户端兼容两种格式。
+     - 约战时服务端独立随机抽取球场和时段。双方赛前共享同一组 `venueId`、`plateMode`，排阵和准备操作沿用抽签结果，开赛后可用 `coach:plate` 切换时段。
   2. `match:callout`：三层漫画叙事提示 + 世界坐标拟声词弹窗 (`worldPos`, `popText`) + 球员气泡 (`speech`)。
   3. `match:cutin`：王牌必杀/战术切入横幅。
   4. `match:dare_offer`：末节/胶着/暂停时的限时生死豪赌挑战（带燃烧引线）。

@@ -101,6 +101,16 @@ function invalidate(...keys) {
   }
 }
 
+function remember(url, data) {
+  // Box scores include shot maps and event timelines. Keep only four full reports.
+  if (data?.scoreboard) {
+    cache.delete(url);
+    const reports = [...cache].filter(([, entry]) => entry.data?.scoreboard);
+    if (reports.length >= 4) cache.delete(reports[0][0]);
+  }
+  cache.set(url, { data, ts: Date.now() });
+}
+
 function get(url, { force = false, maxAgeMs = 15000 } = {}) {
   const hit = cache.get(url);
   if (!force && hit && Date.now() - hit.ts < maxAgeMs) return Promise.resolve(hit.data);
@@ -108,7 +118,7 @@ function get(url, { force = false, maxAgeMs = 15000 } = {}) {
 
   const pending = request(url).then((data) => {
     // A mutation can retire this GET while its response is still in transit.
-    if (inflight.get(url) === pending) cache.set(url, { data, ts: Date.now() });
+    if (inflight.get(url) === pending) remember(url, data);
     return data;
   }).finally(() => {
     if (inflight.get(url) === pending) inflight.delete(url);
@@ -181,6 +191,7 @@ export const api = {
   onlineGetRoom: (roomId) => request(roomUrl(ONLINE_ENDPOINTS.ROOMS, roomId)),
   onlineRoomAction: (id, body) => post(roomUrl(ONLINE_ENDPOINTS.ROOM_ACTION, id), { ...body, compact: true }),
   onlineLeaderboard: () => request(ONLINE_ENDPOINTS.LEADERBOARD),
+  onlineHistory: (page = 1) => request(`${API_ENDPOINTS.ONLINE_HISTORY}?page=${page}`),
   onlineH2H: (targetUserId) => request(ONLINE_ENDPOINTS.H2H.replace(':targetUserId', encodeURIComponent(targetUserId))),
   onlineMarkNoticesRead: () => post(ONLINE_ENDPOINTS.NOTICES_READ, {}),
   getCached: (endpoint) => cache.get(endpoint)?.data,
@@ -217,7 +228,7 @@ export const api = {
   cacheMatchReport(id, report) {
     const url = urls.report(id);
     inflight.delete(url);
-    cache.set(url, { data: report, ts: Date.now() });
+    remember(url, report);
   },
   advanceDay: () => post(API_ENDPOINTS.LEAGUE_ADVANCE_DAY, {}, []),
   resetLeague: () => post(API_ENDPOINTS.LEAGUE_RESET, {}, []),

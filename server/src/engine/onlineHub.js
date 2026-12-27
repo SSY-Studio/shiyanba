@@ -261,6 +261,19 @@ export class OnlineHub {
     return { season: meta(this.db).season, rankings: this.rankings(), recentMatches };
   }
 
+  getHistory(user, page = '1') {
+    if (typeof page !== 'string' || !/^[1-9]\d{0,8}$/.test(page)) fail('页码无效');
+    const size = 10;
+    const filter = 'FROM online_matches WHERE home_user_id=? OR away_user_id=?';
+    const { total } = this.db.prepare(`SELECT count(*) AS total ${filter}`).get(user.id, user.id);
+    const pages = Math.max(1, Math.ceil(total / size));
+    const current = Math.min(Number(page), pages);
+    const matches = this.db.prepare(`SELECT ${MATCH_COLUMNS} ${filter}
+      ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`)
+      .all(user.id, user.id, size, (current - 1) * size).map(matchSummary);
+    return { matches, page: current, pages, total };
+  }
+
   getH2H(user, targetUserId) {
     const target = getUserById(this.db, targetUserId);
     if (!target) fail('找不到这支球队', 404);
@@ -286,7 +299,12 @@ export class OnlineHub {
     if (!target) fail('找不到这支球队', 404);
     validateTactics({ venueId, plateMode });
     if (this.activeRoom(challenger.id)) fail('你已有进行中的比赛', 409);
-    const venue = { venueId, plateMode: plateMode ?? LNSY_VENUES[venueId].defaultPlate };
+    // Older clients still submit preferences. Draw once and reuse the invitation in both room views.
+    const courts = Object.keys(LNSY_VENUES);
+    const venue = {
+      venueId: courts[Math.floor(this.random() * courts.length)],
+      plateMode: ['day', 'dusk', 'night'][Math.floor(this.random() * 3)],
+    };
     if (friendly === true || this.getUserStatus(target.id) !== 'online') {
       const room = this.createRoom('friendly_ai', getUserById(this.db, challenger.id), target, venue);
       this.pushRoom(room);
@@ -560,10 +578,6 @@ export class OnlineHub {
         const tactics = mergeTactics(seat.tactics, data);
         if (data.starterIds !== undefined) setStarters(seat, validatePlayerIds(data.starterIds));
         seat.tactics = tactics;
-        if (seat.seat === 0) {
-          room.venueId = data.venueId ?? room.venueId;
-          room.plateMode = data.plateMode ?? room.plateMode;
-        }
         if (action === 'ready') seat.ready = true;
         break;
       }

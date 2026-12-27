@@ -2207,6 +2207,7 @@ test('online endpoints and coach resume match the v7 wire contract', () => {
     ONLINE_ROOMS: '/api/online/rooms/:roomId',
     ONLINE_ROOM_ACTION: '/api/online/rooms/:roomId/action',
     ONLINE_LEADERBOARD: '/api/online/leaderboard',
+    ONLINE_HISTORY: '/api/online/history',
     ONLINE_H2H: '/api/online/h2h/:targetUserId',
     ONLINE_NOTICES_READ: '/api/online/notices/read',
   });

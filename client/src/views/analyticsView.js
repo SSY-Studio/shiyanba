@@ -21,6 +21,7 @@ const columns = [
 export function createAnalyticsView(root, ctx) {
   let history = [];
   let isClassic = false;
+  let historyPage = 1;
   let selectedMatchId;
   let report;
   let data;
@@ -135,7 +136,8 @@ export function createAnalyticsView(root, ctx) {
                 </select>`
               : ''
           }
-          ${isClassic ? '<button class="btn-racing" data-rematch>经典对战再来一局</button>' : ''}
+          ${report.isOnline ? '<button class="btn-racing" data-history>← 返回对战记录</button>' :
+            isClassic ? '<button class="btn-racing" data-rematch>经典对战再来一局</button>' : ''}
           <span class="sticker-tag paper">终场 · FINAL</span>
         </div>
       </div>
@@ -210,6 +212,7 @@ export function createAnalyticsView(root, ctx) {
   }
 
   root.addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-history]')) ctx.navigate('online', { historyPage });
     if (ev.target.closest('[data-rematch]')) ctx.navigate('classic');
     const control = ev.target.closest('[data-bctab], [data-sort], [data-event-filter], [data-shot-side]');
     if (!control) return;
@@ -255,6 +258,7 @@ export function createAnalyticsView(root, ctx) {
 
   function mount(preferredMatchId = null) {
     activeTab = 'momentum';
+    historyPage = preferredMatchId?.historyPage || 1;
     isClassic = Boolean(preferredMatchId?.isClassic);
     if (isClassic) {
       history = [];

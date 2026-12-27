@@ -142,6 +142,25 @@
   flex-shrink: 0;
 }
 
+.sound-control {
+  flex: none;
+  min-width: 40px;
+  min-height: 36px;
+  padding: 5px 8px;
+  background: var(--ink-row);
+  border: 2px solid var(--paper);
+  color: var(--paper);
+  transform: skew(-8deg);
+  font: 700 15px/1 var(--font-display);
+}
+.sound-control.active, .sound-control:hover {
+  background: var(--accent);
+  color: var(--ink);
+}
+.auth-dock .sound-control::after { content: ' 音乐'; }
+.auth-dock .sound-control { padding: 8px 14px; }
+#btn-sound-toggle { min-width: 40px; }
+
 .season-chip {
   background: var(--ink-row);
   border: 2px solid var(--paper);

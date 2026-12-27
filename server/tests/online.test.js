@@ -273,7 +273,7 @@ test('admin-only batches, one-time registration, auth boundaries and validated p
   const more = await online('/admin/invites/generate', admin.token, {});
   assert.equal(more.invites.length, 20);
   assert.equal(new Set([...generated, ...more.generated]).size, 20);
-  for (const route of ['/me', '/admin/invites', '/lobby', '/rooms/unknown', '/leaderboard', '/h2h/id']) {
+  for (const route of ['/me', '/admin/invites', '/lobby', '/rooms/unknown', '/leaderboard', '/history', '/h2h/id']) {
     await online(route, null, undefined, 401);
   }
   for (const route of ['/club/preset', '/admin/invites/generate', '/challenge', '/challenge/id/respond',
@@ -320,6 +320,7 @@ test('PvP challenge, hidden RPS, alternating draft, dual-seat live commands and 
   await online('/challenge', a.token, { ...data, venueId: 'missing' }, 400);
   await online('/challenge', a.token, { ...data, plateMode: 'noon' }, 400);
   const { challenge } = await online('/challenge', a.token, data);
+  assert.deepEqual([challenge.venueId, challenge.plateMode], ['lnsy_j_east', 'day']);
   assert.equal(challenge.challengerCoach, coaches[0]);
   assert.equal(challenge.targetCoach, coaches[1]);
   assert.deepEqual((await lobbyB.next('challenge:incoming')).challenge, challenge);
@@ -341,6 +342,7 @@ test('PvP challenge, hidden RPS, alternating draft, dual-seat live commands and 
     const update = await lobbySocket.next('room:update');
     assert.deepEqual(update.seats.map(s => s.coachName), coaches);
     assert.equal(update.mode, 'pvp');
+    assert.deepEqual([update.venueId, update.plateMode], [challenge.venueId, challenge.plateMode]);
     assert.equal(update.mySeat, i);
     assert.equal(update.phase, 'rps');
   }
@@ -382,9 +384,9 @@ test('PvP challenge, hidden RPS, alternating draft, dual-seat live commands and 
   }
   await act(room, b.token, 'ready', { starterIds: room.seats[0].starterIds }, 400);
   await act(room, a.token, 'lineup', { intensity: 8 }, 400);
-  room = await act(room, a.token, 'lineup', { ...tactics, starterIds: room.seats[0].starterIds, plateMode: 'day' });
+  room = await act(room, a.token, 'lineup', { ...tactics, starterIds: room.seats[0].starterIds, venueId: 'lnsy_l_ne', plateMode: 'dusk' });
   room = await act(room, b.token, 'lineup', { offensePlay: 'princeton', plateMode: 'night', starterIds: room.seats[1].starterIds });
-  assert.equal(room.plateMode, 'day');
+  assert.deepEqual([room.venueId, room.plateMode], [challenge.venueId, challenge.plateMode]);
   room = await act(room, a.token, 'ready');
   assert.equal(room.phase, 'lineup');
   room = await act(room, b.token, 'ready', { intensity: 2 });
@@ -394,6 +396,7 @@ test('PvP challenge, hidden RPS, alternating draft, dual-seat live commands and 
   assert.equal(game.isOnline, true);
   assert.equal(game.allowSpeedControl, false);
   assert.equal(game.matchMode, 'online_pvp');
+  assert.deepEqual([game.venueId, game.plateMode], [challenge.venueId, challenge.plateMode]);
   assert.deepEqual([game.teams.home.coachCn, game.teams.away.coachCn], coaches);
   assertMatchCoaches(room.initialSnapshot.onlineMeta);
   assert.deepEqual(room.initialSnapshot.activeTactics.home, tactics);
@@ -466,6 +469,13 @@ test('PvP challenge, hidden RPS, alternating draft, dual-seat live commands and 
   assert.equal(board.recentMatches.length, 1);
   assert.equal(board.recentMatches[0].matchId, room.matchId);
   assertMatchCoaches(board.recentMatches[0]);
+  for (const { token } of [a, b]) {
+    const history = await online('/history', token);
+    assert.deepEqual(history, { matches: board.recentMatches, page: 1, pages: 1, total: 1 });
+    assert.equal('reportJson' in history.matches[0], false);
+  }
+  assert.equal((await online('/history', admin.token)).total, 0);
+  await online('/history?page=0', a.token, undefined, 400);
   const h2h = await online('/h2h/' + b.user.id, a.token);
   assert.equal(h2h.target.coachName, '陈指导');
   assertMatchCoaches(h2h.matches[0]);
@@ -505,7 +515,8 @@ async function friendly(api, home, away) {
 }
 
 test('offline defender uses saved roster priorities and tactics, earns points and receives notices', async t => {
-  const api = await fixture(t);
+  const draws = [0.48, 0.98];
+  const api = await fixture(t, { random: () => draws.shift() ?? 0 });
   const { a, b } = clubs(api);
   const { online, wsBase, hub, matchManager, db } = api;
   await online('/club/preset', b.token, { wishIds, tactics });
@@ -516,6 +527,8 @@ test('offline defender uses saved roster priorities and tactics, earns points an
   await disconnected;
   assert.equal(hub.getUserStatus(b.user.id), 'offline');
   const room = await friendly(api, a, b);
+  assert.equal(room.initialSnapshot.venueId, 'lnsy_j_west');
+  assert.equal(room.initialSnapshot.plateMode, 'night');
   assert.deepEqual(room.seats.map(s => s.coachName), coaches);
   assert.equal(room.picks[0].playerId, wishIds[0]);
   assert.deepEqual(room.seats[1].presetOrder, wishIds);
@@ -596,6 +609,7 @@ test('pair limit covers both orientations, concurrent rooms, both friendly outco
   assert.equal(summary.losses, 2);
   assert.equal(matches[0].counted, false);
   assert.equal(matches[0].matchId, fourth.matchId);
+  assert.deepEqual((await online('/history', a.token)).matches, matches);
   assert.equal(matches.filter(m => m.counted).length, 3);
   const fifth = await friendly(api, a, b);
   assert.equal(fifth.counted, false);
@@ -604,6 +618,22 @@ test('pair limit covers both orientations, concurrent rooms, both friendly outco
   finish(fifth, 'home', true);
   assert.equal((await online('/me', a.token)).user.points, 7);
   assert.equal((await online('/h2h/' + b.user.id, a.token)).summary.todayCount, 1);
+});
+
+test('history pages keep simultaneous results in settlement order and clamp stale page numbers', async t => {
+  const api = await fixture(t);
+  const { a, b } = clubs(api);
+  const add = api.db.prepare(`INSERT INTO online_matches
+    (id, mode, home_user_id, away_user_id, home_club, away_club, home_score, away_score, report_json, created_at)
+    VALUES (?, 'pvp', ?, ?, ?, ?, 30, 22, '{}', ?)`);
+  for (let i = 1; i <= 11; i++) {
+    add.run('game' + i, a.user.id, b.user.id, ...names, new Date(day).toISOString());
+  }
+  const first = await api.online('/history', a.token);
+  const last = await api.online('/history?page=3', b.token);
+  assert.deepEqual([first.total, first.pages, first.matches.length, last.page], [11, 2, 10, 2]);
+  assert.deepEqual([...first.matches, ...last.matches].map(m => m.matchId),
+    Array.from({ length: 11 }, (_, i) => 'game' + (11 - i)));
 });
 
 test('site presence survives leaving the lobby, other tabs and reconnecting during a challenge', async t => {

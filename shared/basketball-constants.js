@@ -209,6 +209,10 @@ export const MATCH_RULES = {
   maxTimeouts: 7,
 };
 
+export function possessionTempo(pace) {
+  return Math.min(1.23, Math.max(0.81, (pace / 96) ** 0.65));
+}
+
 export const CBA_RULES = {
   salaryCap: 140.0,       // $140M
   luxuryTax: 170.0,       // $170M

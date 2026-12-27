@@ -80,6 +80,7 @@ export function apiRoutes(db,manager,classic,onlineHub) {
     auth(req);
     return onlineHub.getLeaderboard();
   });
+  get(api.ONLINE_HISTORY, (params, query, req) => onlineHub.getHistory(auth(req), query.page));
   get(api.ONLINE_H2H ?? '/api/online/h2h/:targetUserId', ({ targetUserId }, query, req) =>
     onlineHub.getH2H(auth(req), targetUserId));
   post(api.ONLINE_NOTICES_READ ?? '/api/online/notices/read', (data, params, req) =>

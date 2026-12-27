@@ -284,6 +284,10 @@ function rulesText(mode, venue, plate) {
   return `8秒限时 · ${rules[mode]} · ${venues[venue]} · ${plates[plate]}`;
 }
 
+function drawnCourt(venue, plate) {
+  return `<div class="online-court-draw"><span>随机抽签</span>${venues[venue]} · ${plates[plate]}</div>`;
+}
+
 function duel(room, venue, plate, show) {
   const r = show && room.rpsResult;
   const revealing = room.phase !== 'rps';
@@ -317,7 +321,8 @@ function duel(room, venue, plate, show) {
           <div class="duel-config">
             <h2 class="classic-heading">赛前规则 <small>PRE-DRAFT RULES</small></h2>
             <div><strong>8秒超时规则</strong>${choices('8秒超时规则', 'autoPickMode', rules, room.autoPickMode)}</div>
-            <div ${room.pvp && room.mySeat === 1 ? 'inert' : ''}><strong>LNSY 校园赛场</strong>${choices('LNSY 校园赛场', 'venueId', venues, venue)}</div>
+            <div><strong>LNSY 校园赛场</strong>${room.solo
+              ? choices('LNSY 校园赛场', 'venueId', venues, venue) : drawnCourt(venue, plate)}</div>
           </div>
         </div>
         ${revealing ? `<div class="duel-reveal-bar">
@@ -489,10 +494,10 @@ function lineup(room, team, rivals, plan, venue, plate, locked, swap) {
         ${matchup(team.slice(0, 5), rivals.slice(0, 5), plan, room)}
       </section>
       ${tacticBoard(plan)}
-      <section ${room.pvp && room.mySeat === 1 ? 'inert' : ''}>
+      <section>
         <h3 class="classic-heading">球场与孔版时段 <small>LNSY COURT</small></h3>
-        ${choices('LNSY 校园赛场', 'venueId', venues, venue, true)}
-        ${choices('孔版时段', 'plateMode', plates, plate, true)}
+        ${room.solo ? choices('LNSY 校园赛场', 'venueId', venues, venue, true) +
+          choices('孔版时段', 'plateMode', plates, plate, true) : drawnCourt(venue, plate)}
       </section>
       <div class="lineup-submit">
         ${locked ? '<div class="room-waiting" role="status">✅ 我方排阵已锁定，等待对手确认开战...</div>' :
@@ -533,7 +538,7 @@ function hubHeader(user, connected, activeRoom) {
 }
 
 function hubTabs(user, tab, count) {
-  const tabs = { lobby: '约战大厅 LOBBY', rankings: '积分排行榜 RANKINGS', preset: '球队默认预设 PRESET' };
+  const tabs = { lobby: '约战大厅 LOBBY', history: '对战记录 HISTORY', rankings: '积分排行榜 RANKINGS', preset: '球队默认预设 PRESET' };
   if (user.isAdmin) tabs.admin = '邀请码管理 ADMIN';
   return Object.entries(tabs).map(([key, label]) =>
     `<button class="para-tab${tab === key ? ' active' : ''}" data-tab="${key}" aria-pressed="${tab === key}">
@@ -616,6 +621,36 @@ function matchStrips(matches) {
       <span>${esc(away)}${coachLine(m.awayCoach)}</span><div><span class="online-badge">${isFriendly(m.mode) ? 'AI友谊赛' : '真人PvP'}</span>
       <span class="online-badge${counted ? ' gold' : ''}">${counted ? '计分' : '友谊'}</span></div></article>`;
   }).join('')}</div>`;
+}
+
+function historyPanel(user, { matches, page, pages, total }) {
+  if (!total) return poster('暂无对战记录', '完成一场联机对战后，就能在这里回看完整战报。');
+  const rows = matches.map(m => {
+    const home = m.homeUserId === user.id;
+    const won = home ? m.homeScore > m.awayScore : m.awayScore > m.homeScore;
+    const points = home ? m.homePtsDelta : m.awayPtsDelta;
+    const mode = isFriendly(m.mode) ? (home ? '挑战 AI' : 'AI 守擂') : '真人对战';
+    return `<button type="button" class="online-history-row" data-report="${esc(m.matchId)}">
+      <span class="online-badge${won ? ' gold' : ''}">${won ? '胜' : '负'}</span>
+      <span class="history-meta">${stamp(m.createdAt)}<small>${mode} · ${home ? '主场' : '客场'}</small></span>
+      <span class="history-home">${esc(m.homeClub)}${coachLine(m.homeCoach)}</span>
+      <b>${m.homeScore} : ${m.awayScore}</b>
+      <span>${esc(m.awayClub)}${coachLine(m.awayCoach)}</span>
+      <span class="history-points">${m.counted ? signed(points) + ' PT' : '不计分'}</span>
+      <span class="history-action">详细战报 →</span>
+    </button>`;
+  }).join('');
+  return `<section class="ink-dock online-rankings-dock">
+    <div class="online-bar">
+      <h2 class="classic-heading">我的对战记录 <small>共 ${total} 场</small></h2>
+      ${pages > 1 ? `<div class="online-actions">
+        <button class="btn-ink-outline" data-page="${page - 1}" ${page === 1 ? 'disabled' : ''}>上一页</button>
+        <span>${page} / ${pages}</span>
+        <button class="btn-ink-outline" data-page="${page + 1}" ${page === pages ? 'disabled' : ''}>下一页</button>
+      </div>` : ''}
+    </div>
+    <div class="online-table">${rows}</div>
+  </section>`;
 }
 
 function rankingsPanel(user, { season, rankings, matches }) {
@@ -867,7 +902,7 @@ function createRoomController(root, { solo, user, connected, launch, back, repor
       return launch({
         ...(solo ? { ...payload, mode: 'classic', classicRoomId: matchRoom.roomId } :
           { mode: matchRoom.mode, roomId: matchRoom.roomId, mySeat: matchRoom.mySeat,
-            venueId: matchRoom.venueId, plateMode: matchRoom.plateMode }),
+            venueId: initialSnapshot?.venueId ?? matchRoom.venueId, plateMode: initialSnapshot?.plateMode ?? matchRoom.plateMode }),
         matchId, initialSnapshot, isOnline: !solo, allowSpeedControl: solo, isClassic: true,
         homeClubName: home.clubName, homeCoachName: home.coachName,
         awayClubName: away.clubName, awayCoachName: away.coachName,
@@ -898,7 +933,7 @@ function createRoomController(root, { solo, user, connected, launch, back, repor
       for (const p of room.pool) {
         if (starById.has(p.id)) players.set(p.id, normalizePlayer(fields(p)));
       }
-    } else if (room.pvp && room.mySeat === 1) {
+    } else if (!solo) {
       venue = room.venueId;
       plate = room.plateMode;
     }
@@ -995,24 +1030,15 @@ function createRoomController(root, { solo, user, connected, launch, back, repor
   on('focusin', inspect);
 
   function configure({ configKey, configVal }) {
-    const config = { [configKey]: configVal };
     if (configKey === 'venueId') {
-      config.plateMode = LNSY_VENUES[configVal].defaultPlate;
-      if (solo) {
-        venue = configVal;
-        plate = config.plateMode;
-        paint();
-        return;
-      }
+      if (!solo) return;
+      venue = configVal;
+      plate = LNSY_VENUES[configVal].defaultPlate;
+      paint();
+      return;
     }
-    run(async () => {
-      const result = await (solo ? api.updateClassicConfig(room.roomId, config) : onlineAction('config', config));
-      if (config.venueId) {
-        venue = config.venueId;
-        plate = config.plateMode;
-      }
-      return result;
-    });
+    const config = { [configKey]: configVal };
+    run(() => solo ? api.updateClassicConfig(room.roomId, config) : onlineAction('config', config));
   }
 
   on('click', (event) => {
@@ -1083,10 +1109,10 @@ function createRoomController(root, { solo, user, connected, launch, back, repor
   on('submit', (event) => {
     event.preventDefault();
     if (locked) return;
-    const config = { ...plan, starterIds: ids.slice(0, 5), venueId: venue, plateMode: plate };
+    const config = { ...plan, starterIds: ids.slice(0, 5) };
     run(async () => {
       if (solo) {
-        await api.updateClassicLineup(room.roomId, config);
+        await api.updateClassicLineup(room.roomId, { ...config, venueId: venue, plateMode: plate });
         if (!signal.aborted) return api.startClassicMatch(room.roomId);
       } else {
         const result = await onlineAction('ready', config);
@@ -1104,7 +1130,7 @@ function createRoomController(root, { solo, user, connected, launch, back, repor
 export function createClassicView(root, ctx) {
   let dispose;
 
-  async function mount() {
+  async function mount(options) {
     const scope = new AbortController();
     const { signal } = scope;
     const find = (selector) => root.querySelector(selector);
@@ -1112,7 +1138,7 @@ export function createClassicView(root, ctx) {
     const me = ctx.getOnlineUser?.();
     if (!me || !api.getOnlineToken()) return ctx.logoutOnline?.();
     let viewMode = 'hub', tab = 'lobby';
-    let user = club(me), room, preset, rankings, invites;
+    let user = club(me), room, preset, rankings, invites, history;
     let connected = false, launching = false, loading = false;
     let generated = [], revision = 0, tabRequest = 0;
     let cancelled, fuseStart;
@@ -1190,6 +1216,7 @@ export function createClassicView(root, ctx) {
       if (!force && tab === 'preset' && find('.online-preset')) return;
       if (tab === 'lobby') renderIfChanged(content, lobbyPanel(user, hubData, loading));
       else if (tab === 'preset') renderIfChanged(content, presetPanel(preset));
+      else if (tab === 'history' && history) renderIfChanged(content, historyPanel(user, history));
       else if (tab === 'rankings' && rankings) renderIfChanged(content, rankingsPanel(user, rankings));
       else if (tab === 'admin' && user.isAdmin && invites) renderIfChanged(content, adminPanel(invites, generated));
       else renderIfChanged(content, poster('接入球馆', '正在同步数据…'));
@@ -1249,7 +1276,7 @@ export function createClassicView(root, ctx) {
       });
     }
 
-    async function openTab(next) {
+    async function openTab(next, page = 1) {
       if (next === 'admin' && !user.isAdmin) return;
       tab = next;
       const request = ++tabRequest;
@@ -1258,6 +1285,13 @@ export function createClassicView(root, ctx) {
         coachName: user.coachName, tactics: { ...user.tactics }, wishIds: user.wishIds.slice(0, 10),
       };
       draw(true);
+      if (next === 'history') {
+        const result = await api.onlineHistory(page);
+        if (signal.aborted || tabRequest !== request) return;
+        history = result;
+        draw();
+        return;
+      }
       if (next !== 'rankings' && next !== 'admin') return;
       const res = next === 'rankings' ? await api.onlineLeaderboard() : await api.onlineAdminInvites();
       if (signal.aborted || tabRequest !== request || !user) return;
@@ -1467,14 +1501,16 @@ export function createClassicView(root, ctx) {
       });
       if ('refresh' in data) {
         refreshLobby();
-        if (tab === 'rankings' || tab === 'admin') task(tab, () => openTab(tab));
+        if (tab === 'rankings' || tab === 'admin' || tab === 'history') task(tab, () => openTab(tab));
         return;
       }
       if ('rejoin' in data) return task('rejoin', async (current) => {
         const res = await api.onlineGetRoom(roomIdOf(hubData.activeRoom));
         if (current() && !room) enterRoom(res);
       });
-      if (data.tab) return task(data.tab, () => openTab(data.tab));
+      if (data.report) return ctx.navigate('analytics', { isClassic: true, matchId: data.report, historyPage: history.page });
+      if (data.page) return task('history', () => openTab('history', Number(data.page)));
+      if (data.tab) return openTab(data.tab).catch(report);
       if ('read' in data) return task('read', async (current) => {
         const ids = new Set(hubData.notices.map((n) => n.id));
         await api.onlineMarkNoticesRead();
@@ -1564,6 +1600,10 @@ export function createClassicView(root, ctx) {
     });
 
     const unwatch = connect();
+    if (options?.historyPage) {
+      hub();
+      return task('history', () => openTab('history', options.historyPage));
+    }
     return hub();
   }
 

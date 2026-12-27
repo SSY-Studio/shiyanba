@@ -1,4 +1,5 @@
 import '../styles/match-hud.css';
+import { courtSfx } from '../audio/courtSoundEngine.js';
 import { getShiyanPlayer, getUltimateForPlayer } from '@shared/basketball-constants.js';
 import { escapeHtml as esc, formatClock } from './coreHelpers.js';
 
@@ -315,8 +316,10 @@ export function playUltimateCutinPreview(playerOrEvent) {
   document.body.appendChild(root);
   root.querySelector('button').focus({ preventScroll: true });
   const beats = runBeats(root.firstElementChild);
+  courtSfx.startUltimate(ult.id);
   const timer = setTimeout(close, 2200);
   function close() {
+    courtSfx.stopUltimate();
     clearTimeout(timer);
     beats.stop();
     window.removeEventListener('keydown', onKey, true);

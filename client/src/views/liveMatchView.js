@@ -410,7 +410,7 @@ export function createLiveMatchView(root, ctx) {
               <button class="hud-tool-btn active" data-plate="dusk">暮</button>
               <button class="hud-tool-btn" data-plate="night">夜</button>
               <button class="hud-tool-btn active" id="btn-riso-toggle" title="切换 4-Plate 孔版漫画 / 写实校园">孔版</button>
-              <button class="hud-tool-btn active" id="btn-sound-toggle" title="开关大招与赛场音效">🔊 音效</button>
+              <button class="hud-tool-btn" id="btn-sound-toggle" data-court-sound></button>
               <span class="hud-tool-sep"></span>
               <span id="hud-online-lock-badge" hidden>联机 1× 实时</span>
               <button class="hud-tool-btn" data-speed="0" aria-label="战术暂停">⏸</button>
@@ -516,6 +516,7 @@ export function createLiveMatchView(root, ctx) {
         <!-- Match Final Poster Overlay -->
         <div class="hud-final-overlay" id="hud-final-overlay">
           <div class="hud-final-poster paper-grain" id="hud-final-poster">
+            <button class="sound-control" style="float:right" data-court-sound></button>
             <div class="num" id="final-kicker" style="font-size:13px;letter-spacing:.14em;color:var(--red);">FINAL BUZZER // LNSY CAMPUS</div>
             <h2 class="display" id="final-title" style="margin:6px 0 8px;font-size:48px;line-height:0.95;color:var(--ink);">主场大胜!!</h2>
             <div class="num" id="final-scoreline" style="font-size:52px;line-height:1;color:var(--red);margin-bottom:10px;">108 - 101</div>
@@ -535,7 +536,6 @@ export function createLiveMatchView(root, ctx) {
       simEnd: root.querySelector('#btn-sim-end'),
       exitBtn: root.querySelector('#btn-exit-live'),
       finalLobby: root.querySelector('#final-lobby-btn'),
-      soundBtn: root.querySelector('#btn-sound-toggle'),
       awakenPreview: root.querySelector('#hud-awaken-preview'),
       awakenPlayer: root.querySelector('#awaken-player'),
       awakenKind: root.querySelector('#awaken-kind'),
@@ -752,14 +752,10 @@ export function createLiveMatchView(root, ctx) {
   }
 
   function wireControls() {
-    const syncSound = (muted) => {
-      dom.soundBtn.textContent = muted ? '🔇 静音' : '🔊 音效';
-      dom.soundBtn.classList.toggle('active', !muted);
-      dom.soundBtn.setAttribute('aria-pressed', String(!muted));
-      renderer?.setSoundMuted(muted);
-    };
-    syncSound(courtSfx.isMuted());
-    dom.soundBtn.addEventListener('click', () => syncSound(courtSfx.toggleMuted()));
+    courtSfx.syncButtons();
+    root.querySelectorAll('[data-court-sound]').forEach(button => {
+      button.addEventListener('click', () => renderer?.setSoundMuted(courtSfx.isMuted()));
+    });
     window.addEventListener('keydown', onCinemaKey, true);
     // Clean Mode
     const btnClean = root.querySelector('#btn-clean-mode');
@@ -1451,6 +1447,7 @@ export function createLiveMatchView(root, ctx) {
     // skipUltimateVfx may synchronously call back with 'done'.
     if (activeUltimate !== ev) return;
     activeUltimate = null;
+    courtSfx.stopUltimate();
     socket?.ultimateDone(ev.ultEventId);
     const recent = recentUltimates.get(String(ev.playerId));
     if (recent) recent.at = performance.now();
@@ -1486,6 +1483,7 @@ export function createLiveMatchView(root, ctx) {
       return;
     }
     closeAllComicSelects();
+    courtSfx.startUltimate(ev.ultId);
     ultimateOverlay.start(ev, {
       onSkip() {
         renderer?.skipUltimateVfx();

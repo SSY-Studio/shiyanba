@@ -7,6 +7,8 @@ import {
   OFFENSIVE_PLAYS,
   DEFENSIVE_SCHEMES,
   INTENSITY_LEVELS,
+  MATCH_RULES,
+  possessionTempo,
   LNSY_VENUES,
 } from '@shared/basketball-constants.js';
 import { api } from '../api/client.js';
@@ -60,13 +62,20 @@ export function createTacticsView(root, ctx) {
       if (p.pos === POSITIONS[idx]) posMatches += 1;
     });
     const chem = Math.min(99, Math.round(78 + posMatches * 4 + (offPlay.assistMod - 1) * 18));
-    const projOff = (96 + avgOvr * 0.22 + (avgSht - 80) * 0.25) * intObj.offMod * (0.95 + offPlay.paceMod * 0.05);
-    const projDef = (118 - avgDef * 0.14) / (intObj.defMod * ((defScheme.rimDefMod + defScheme.threeDefMod) / 2));
+    // A possession per side took ~8.7 live seconds in seeded league games.
+    // Only our build-up (~3.5s) scales with our tempo. Assume an average opponent.
+    const liveSeconds = MATCH_RULES.quarters * MATCH_RULES.quarterSeconds / MATCH_RULES.clockTimeScale;
+    const tempo = possessionTempo(96 * offPlay.paceMod * intObj.paceMod);
+    const possessions = liveSeconds / (5.2 + 3.5 / tempo);
+    const offenseRating = 106 + (avgOvr - 80) * 0.22 + (avgSht - 80) * 0.25 + (intObj.offMod - 1) * 48;
+    const defenseRating = (117 - (avgDef - 80) * 0.48 + (1 - intObj.defMod) * 48)
+      / ((defScheme.rimDefMod + defScheme.threeDefMod) / 2);
     const drainPct = Math.round((intObj.drainMod * defScheme.staminaDrain - 1) * 100);
 
     return {
-      projOff: projOff.toFixed(1),
-      projDef: projDef.toFixed(1),
+      projOff: (offenseRating * possessions / 100).toFixed(1),
+      projDef: (defenseRating * possessions / 100).toFixed(1),
+      possessions: Math.round(possessions),
       chem,
       drainLabel: drainPct >= 0 ? `+${drainPct}%` : `${drainPct}%`,
       offPlay,
@@ -251,17 +260,17 @@ export function createTacticsView(root, ctx) {
         <div style="display:flex;flex-direction:column;gap:16px;">
           <div class="ink-dock" style="padding:16px 18px;">
             <div class="dock-head" style="padding:0 0 10px;margin-bottom:12px;">
-              <h2 class="dock-title">实时攻防预期评定</h2>
-              <span class="dock-sub">MATCHUP SOLVER PREVIEW</span>
+              <h2 class="dock-title">常规时间预测</h2>
+              <span class="dock-sub">每队约 ${proj.possessions} 回合</span>
             </div>
 
             <div class="coach-kpi-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:12px;">
               <div class="kpi-cell">
-                <span>预测进攻</span>
+                <span>预计得分</span>
                 <strong>${proj.projOff}</strong>
               </div>
               <div class="kpi-cell is-green">
-                <span>预测失分</span>
+                <span>预计失分</span>
                 <strong>${proj.projDef}</strong>
               </div>
               <div class="kpi-cell is-blue">

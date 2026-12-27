@@ -1,3 +1,6 @@
+import { createCourtMusic } from './courtMusic.js';
+
+const music = createCourtMusic();
 const win = globalThis.window, doc = globalThis.document;
 const AudioCtx = win?.AudioContext || win?.webkitAudioContext;
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, +v || 0));
@@ -88,6 +91,7 @@ function graph() {
   pink = buffer(raw[3]);
   master = gain(muted ? 0 : 1, ctx.destination);
   const lim = compressor(master, { threshold: -9, knee: 6, ratio: 12, attack: .002, release: .16 });
+  music.attach(ctx, lim);
   sfxBus = gain(1, lim);
   const reverb = ctx.createConvolver(), ir = buffer(raw[0], raw[1]);
   idle(() => { reverb.buffer = ir; }); // Defer FFT setup beyond the gesture.
@@ -120,16 +124,23 @@ function graph() {
 function visibility() {
   if (!ctx) return;
   if (doc?.hidden) ctx.suspend?.()?.catch(() => {});
-  else if (!muted && ctx.state !== 'running') ctx.resume?.()?.catch(() => {});
+  else if (!muted) {
+    if (ctx.state !== 'running') ctx.resume?.()?.catch(() => {});
+    music.enable(true);
+  }
 }
 
-function wake() {
+function wake(event) {
+  if (muted || event?.target?.closest?.('[data-court-sound]')) return;
+  if (event && ctx?.state === 'running') return;
   if (!ctx) {
     if (!AudioCtx) return;
     try {
       while (!kit.next().done) { /* cold start */ }
       ctx = new AudioCtx({ latencyHint: 'interactive' });
       graph();
+      ctx.onstatechange = syncButtons;
+      syncButtons();
     } catch {
       ctx?.close?.()?.catch(() => {});
       ctx = null;
@@ -147,7 +158,7 @@ if (AudioCtx) {
     } while (deadline?.timeRemaining?.() > 4);
     idle(prepare);
   });
-  for (const event of ['pointerdown', 'keydown']) win.addEventListener?.(event, wake, true);
+  for (const event of ['pointerdown', 'pointerup', 'keydown', 'click']) win.addEventListener?.(event, wake, true);
   doc?.addEventListener?.('visibilitychange', visibility);
 }
 
@@ -254,9 +265,25 @@ const controls = [
   ['button,[role="button"],.nav-btn,.hud-tool-btn,.classic-choice', 'uiTap'],
 ];
 const interactive = controls.map(([selector]) => selector).join(',');
+function syncButtons() {
+  const active = !muted && ctx?.state === 'running';
+  for (const button of doc?.querySelectorAll('[data-court-sound]') || []) {
+    const label = active ? '关闭音乐和音效' : '开启音乐和音效';
+    button.textContent = active ? '♫' : muted ? '静音' : '▶';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-pressed', String(active));
+    button.classList.toggle('active', active);
+  }
+}
+
 function uiEvent(e) {
   const el = e.target?.closest?.(interactive);
   if (!el) return;
+  if (el.hasAttribute('data-court-sound')) {
+    if (e.type === 'click') s.setMuted(!muted && ctx?.state === 'running');
+    return;
+  }
   if (el.matches(':disabled,[aria-disabled="true"]')) {
     if (e.type === 'pointerdown' || !e.detail) s.uiDeny();
     return;
@@ -294,16 +321,20 @@ function spike(v) {
 }
 
 const s = {
-  wake, panFromX,
+  wake, panFromX, syncButtons,
+  startUltimate: music.ultimate,
+  stopUltimate: music.stopCue,
   isMuted: () => muted,
   toggleMuted: () => s.setMuted(!muted),
   setMuted(value) {
     muted = !!value;
     try { win?.localStorage?.setItem(key, muted ? '1' : '0'); } catch { /* Session only. */ }
+    if (!muted) wake();
+    else music.enable(false);
     if (ctx) {
       target(master.gain, muted ? 0 : 1, .015);
-      if (!muted) visibility();
     }
+    syncButtons();
     return muted;
   },
   setAmbience(v) { level = clamp(v); mood(); },
@@ -339,6 +370,7 @@ const s = {
       s.setDucking(false);
     }
     scene = next;
+    music.scene(scene);
     s.setAmbience(scene === 'live' ? 1 : 0);
     s.sceneSwitch(id);
   },
@@ -496,6 +528,7 @@ const s = {
       if (live && prev.shotClock > 0 && snap.shotClock <= 0) s.buzzer('shotclock');
     }
     matchId = snap.matchId;
+    music.snapshot(snap, prev, paused);
     simToEnd = !!snap.simToEnd;
     const quiet = paused || cinemaActive || timeout;
     if (first || quiet !== duck) s.setDucking(quiet);
@@ -563,6 +596,7 @@ const s = {
     matchId = res?.matchId ?? matchId;
     finalPlayed = true;
     const won = typeof res?.won === 'boolean' ? res.won : margin(res) * (res?.mySide === 'away' ? -1 : 1) >= 0;
+    music.finish(won);
     s.matchEnd(won);
     s.setAmbience(.14);
   },
