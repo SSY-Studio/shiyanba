@@ -20,7 +20,8 @@ export function initPlayerBody(player) {
     baseSpeed:speed, maxSpeed:speed * getFatigueMultiplier(player.stamina ?? 100),
     maxAccel:15 + 11 * clamp(ath / 100, 0, 1), inverseMass:1 / mass,
     x:player.x ?? 0, y:0, z:player.z ?? 0, vx:0, vz:0, ax:0, az:0, facing:player.facing ?? 0,
-    ballHand:'R', action:'idle_ready', hasBall:false, contactBump:null, staggerTicks:0,
+    ballHand:'R', action:'idle_ready', defRole:null, hasBall:false, contactBump:null, staggerTicks:0,
+    targetX:0, targetZ:0,
     screenBraceTicks:0, bumpCooldown:0, boxoutWins:0, celebrateTicks:0,
   });
 }
@@ -41,9 +42,9 @@ export function steerPlayer(a, x, z, action = a.action, pace = 1) {
   }
   a.action = action;
   const planted = action === 'set_screen';
-  a.maxSpeed = a.baseSpeed * getFatigueMultiplier(a.stamina ?? 100);
+  a.maxSpeed = a.baseSpeed * getFatigueMultiplier(a.stamina ?? 100) * Math.max(1, pace);
   const dx = x - a.x, dz = z - a.z, d2 = dx * dx + dz * dz;
-  const speed = a.maxSpeed * pace;
+  const speed = a.maxSpeed * Math.min(1, pace);
   // Desired velocity falls linearly inside the braking radius. Bound the vector,
   // not the components, so diagonal cuts obey the same acceleration limit.
   const k = planted ? 0 : d2 * 25 > speed * speed ? speed / Math.sqrt(d2) : 5;

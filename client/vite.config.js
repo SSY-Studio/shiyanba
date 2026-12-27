@@ -1,16 +1,19 @@
 import { defineConfig } from 'vite';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __dirname = fs.realpathSync.native(path.dirname(fileURLToPath(import.meta.url)));
 
 export default defineConfig({
   root: __dirname,
   publicDir: path.resolve(__dirname, 'public'),
   resolve: {
-    alias: {
-      '@shared': path.resolve(__dirname, '../shared'),
-    },
+    dedupe: ['three'],
+    alias: [
+      { find: '@shared', replacement: path.resolve(__dirname, '../shared') },
+      { find: /^three$/, replacement: path.resolve(__dirname, 'node_modules/three/build/three.module.js') },
+    ],
   },
   server: {
     host: '127.0.0.1',

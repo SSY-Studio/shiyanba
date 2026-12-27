@@ -6,7 +6,7 @@ import { WS_SERVER_EVENTS as events, WS_CLIENT_COMMANDS as commands } from '../.
 import { team, roster, teamInfo, tactics, meta, fail, decode } from '../db/store.js';
 import { getFatigueMultiplier, getFoulTroubleMultiplier, analyze, clamp, validateTactics, seededRandom } from './tacticsMath.js';
 import { blankStats, teamStats, buildReport, saveResult, sides, other, computePlayerRating, ratingTier } from './report.js';
-import { shotLocation, planMovement, animateCourt, updateBall, playContext, releaseSpot, nearestDefender } from './court.js';
+import { coord, shotLocation, planMovement, animateCourt, updateBall, playContext, releaseSpot, nearestDefender } from './court.js';
 import { TICK_HZ, TICK_INTERVAL_MS, initPlayerBody, emitContact } from './physics.js';
 import { initAnalytics, laneFor, shotQuality, trackShot, trackLead, samplePressure, liveAnalytics } from './analytics.js';
 import { initUltimates, evaluateAutoUltimate, applyUltimateShotOutcome, triggerCoachAwaken, clearUltimatePause }
@@ -18,7 +18,6 @@ const pair = fn => ({home:fn('home'),away:fn('away')});
 const sign = side => side==='home'?1:-1;
 const speeds = [0,1,2,4];
 const round = v => Math.round(v*10)/10;
-const coord = n => Math.round(n*1000)/1000;
 const hundredths = n => Math.round(n*100)/100;
 const boost = (p,n) => { p.energy=Math.min(100,p.energy+n); };
 const recover = (p,n) => { p.stamina=Math.min(100,p.stamina+n); };
@@ -29,9 +28,25 @@ function choose(players,weight,rand) {
   return players.find((_,i)=>(n-=weights[i])<=0) ?? players.at(-1);
 }
 
-function halfCourtShooter(offense,attack,ace,three,selected) {
+function halfCourtShooter(offense,attack,ace,spot,selected) {
+  const three=spot.zone==='three' || spot.zone==='corner';
   if (offense==='iso_clutch') return ace;
-  if (offense==='princeton' && !three) return attack[2];
+  if (offense==='princeton') {
+    // Keep the hub's own jumper from the free throw line. Rim attempts
+    // still go to the backdoor cutter.
+    if (spot.zone==='mid' && selected.slot>=3) return attack[4];
+    if (!three) return attack[2];
+    return selected.slot===4?attack[1]:selected;
+  }
+  if (offense==='five_out' && spot.zone==='rim') return attack[0];
+  if (offense==='horns_pnr') {
+    // Keep the two corner spacers in place. Finish inside via the guard or
+    // the roller, and use the opposite (popping) elbow for a big's three.
+    const roller=spot.z<0?3:4;
+    if (!three) return selected.slot>=3?attack[roller]:attack[0];
+    if (spot.zone==='corner') return attack[spot.z<0?1:2];
+    if (selected.slot===roller) return attack[7-roller];
+  }
   return selected;
 }
 
@@ -41,7 +56,7 @@ function publicPlayer(p) {
   const rating=computePlayerRating(p);
   return { id,side,teamId,nameCn,nameEn,jersey,num:jersey,jerseyNum:jersey,pos,slot,ovr,
     x:coord(x),y:coord(y),z:coord(z),vx:hundredths(vx),vz:hundredths(vz),facing:coord(facing),action,hasBall,
-    ballHand:p.ballHand,contactBump:p.contactBump,rating,rtg:rating,ratingTier:ratingTier(rating),
+    ballHand:p.ballHand,defRole:p.defRole ?? null,contactBump:p.contactBump,rating,rtg:rating,ratingTier:ratingTier(rating),
     stamina:round(p.stamina),fouls:pf,fouledOut,mood,energy,skillEnergy:energy,pts,reb,oreb,dreb,ast,stl,blk,tov,pf,
     fgm,fga,tpm,tpa,ftm,fta,art,trait,min:round(p.min),
     ultId:p.ultId,ultName:p.ultName,ultEn:p.ultEn,ultTrigger:p.ultTrigger,ultKind:p.ultKind,
@@ -157,7 +172,7 @@ export class MatchEngine extends EventEmitter {
     if (!reversalChanged && p.offense===offense && p.ace===ace.slot) return;
     p.ace=ace.slot;
     p.offense=offense;
-    p.shooter=halfCourtShooter(offense,p.attack,ace,p.three,p.shooter);
+    p.shooter=halfCourtShooter(offense,p.attack,ace,p.spot,p.shooter);
     p.defender=p.defense[p.shooter.slot];
     p.dunk=p.dunk && p.shooter.ratings.ath>=80;
     p.passes.length=0;
@@ -221,13 +236,13 @@ export class MatchEngine extends EventEmitter {
         *(a.id===analysis.mismatchTargetId?1.22:1)*(offense==='iso_clutch' && a===ace?3.4:1);
     },rand);
     if (oreb && outlet?.slot<5) shooter=outlet;
-    else if (!fast && !oreb) shooter=halfCourtShooter(offense,attack,ace,three,shooter);
+    else if (!fast && !oreb) shooter=halfCourtShooter(offense,attack,ace,spot,shooter);
     const defender=defense[shooter.slot];
     const quick=oreb || this.remaining<30;
     const tempo=clamp((analysis.pace/96)**0.65,0.81,1.23);
-    const duration=(oreb?14:fast?42:55)+(rand()-0.5)*(oreb?6:10);
+    const duration=(oreb?14:fast?42:61)+(rand()-0.5)*(oreb?6:10);
     const stall=rand()<0.008 && !quick;
-    const releaseAt=Math.max(1,Math.min(this.remaining-1,stall?125:Math.min(67,Math.round(duration/tempo))));
+    const releaseAt=Math.max(1,Math.min(this.remaining-1,stall?125:Math.min(74,Math.round(duration/tempo))));
     const roll=rand();
     const turnover=!quick && !stall && roll<analysis.turnoverRate;
     const reach=!quick && !stall && !turnover && roll<analysis.turnoverRate+analysis.foulRate*0.32;
@@ -493,8 +508,9 @@ export class MatchEngine extends EventEmitter {
     this.bodies[slot+(side==='home'?0:5)]=into;
     this.benches[side][seat-5]=out;
     Object.assign(into,{slot,x:out.x,y:out.y,z:out.z,vx:out.vx,vz:out.vz,facing:out.facing,
-      action:out.action,hasBall:out.hasBall,ballHand:out.ballHand,ax:0,az:0,boxoutWins:0});
-    Object.assign(out,{slot:seat,hasBall:false,action:'idle_ready',y:0,contactBump:null,staggerTicks:0,
+      action:out.action,defRole:out.defRole ?? null,hasBall:out.hasBall,ballHand:out.ballHand,ax:0,az:0,boxoutWins:0,
+      maxSpeed:Math.max(into.maxSpeed,Math.hypot(out.vx,out.vz))});
+    Object.assign(out,{slot:seat,hasBall:false,defRole:null,action:'idle_ready',y:0,contactBump:null,staggerTicks:0,
       screenBraceTicks:0,bumpCooldown:0,celebrateTicks:0});
     const p=this.play;
     if (p) {

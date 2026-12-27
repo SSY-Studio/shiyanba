@@ -95,8 +95,10 @@ export function buildReport(game) {
   const winnerSide = homeScore>awayScore ? 'home':'away';
   const boxScoreBySide = Object.fromEntries(sides.map(side => [side,players[side].map(p => boxRow(p,side))]));
   const winners = boxScoreBySide[winnerSide];
-  const regulars = winners.filter(p => p.min >= 12);
-  const [star] = (regulars.length ? regulars : winners).toSorted((a,b) =>
+  const scorers = winners.filter(p => p.pts > 0);
+  const candidates = scorers.length ? scorers : winners;
+  const regulars = candidates.filter(p => p.min >= 12);
+  const [star] = (regulars.length ? regulars : candidates).toSorted((a,b) =>
     mvpScore(b)-mvpScore(a) || b.pts-a.pts || b.ast-a.ast);
   if (star) star.mvp = true;
   const boxScore = [...boxScoreBySide.home, ...boxScoreBySide.away];

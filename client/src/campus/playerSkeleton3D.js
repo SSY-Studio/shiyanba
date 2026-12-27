@@ -59,7 +59,7 @@ export function sticker(color, width) {
       `
       #include <project_vertex>
       #ifdef USE_SKINNING
-        mvPosition.z -= .019;
+        mvPosition.z -= .016;
         gl_Position = projectionMatrix * mvPosition;
       #endif
     `
@@ -345,7 +345,7 @@ function fallbackRig(index, geometry, gradientMap) {
   this.skeleton = new T.Skeleton(bones);
   this.index = index;
   this.side = index < 5 ? 'home' : 'away';
-  this.matRim = sticker(0x1b56e0, 0.021);
+  this.matRim = sticker(0x1b56e0, 0.0095);
   this.mat = new T.MeshToonMaterial({ gradientMap: gradientMap ?? null });
   for (const m of [this.mat, this.matRim]) {
     const mesh = new T.SkinnedMesh(geometry, m);
@@ -412,6 +412,9 @@ function gait(model, clips) {
       if (name === 'idle' && z < lean) {
         lean = z;
         GAIT.up = action.time;
+        GAIT.feet = toes.map((toe) => ({
+          q: worldRotation(toe.parent, new Q()), toeQ: toe.quaternion.clone(),
+        }));
       }
     }
     action.stop();
@@ -441,25 +444,33 @@ function gait(model, clips) {
   model.updateMatrixWorld(true);
 }
 
+// Shoe vertices blend shin, ankle and toe influences. Precompute weighted
+// bind-space coordinates so checking the real outsole only needs three Y rows.
 function solePoints(g, skeleton) {
-  const { position: p, skinIndex: idx, skinWeight: w } = g.attributes;
-  return sides.map((s) =>
-    ['Foot', 'ToeBase'].map((part, j) => {
-      const bone = skeleton.bones.findIndex((b) => b.name === s + part),
-        points = [];
-      for (let i = 0; i < p.count; i++) {
-        for (let k = 0; k < 4; k++)
-          if (idx.getComponent(i, k) === bone && w.getComponent(i, k) > 0.48)
-            points.push(new V().fromBufferAttribute(p, i));
+  const { position, skinIndex, skinWeight } = g.attributes;
+  return sides.map((side) => {
+    const ids = ['Leg', 'Foot', 'ToeBase'].map((part) =>
+      skeleton.bones.findIndex((b) => b.name === side + part)
+    );
+    const points = [];
+    for (let i = 0; i < position.count; i++) {
+      if (!ids.includes(skinIndex.getX(i))) continue;
+      const start = points.length;
+      for (let n = 0; n < 12; n++) points.push(0);
+      for (let k = 0; k < 4; k++) {
+        const weight = skinWeight.getComponent(i, k);
+        if (!weight) continue;
+        const id = skinIndex.getComponent(i, k),
+          offset = start + 4 * ids.indexOf(id);
+        vec.fromBufferAttribute(position, i).applyMatrix4(skeleton.boneInverses[id]).multiplyScalar(weight);
+        points[offset] = vec.x;
+        points[offset + 1] = vec.y;
+        points[offset + 2] = vec.z;
+        points[offset + 3] = weight;
       }
-      const lo = min(...points.map((v) => v.y));
-      const low = points.filter((v) => v.y < lo + 0.002);
-      const extreme = (fn) => low.reduce((a, b) => (fn(a) > fn(b) ? a : b));
-      return [extreme((v) => v.x), extreme((v) => -v.x), extreme((v) => (j ? v.z : -v.z))].map((v) =>
-        v.clone().applyMatrix4(skeleton.boneInverses[bone])
-      );
-    })
-  );
+    }
+    return new Float64Array(points);
+  });
 }
 
 async function loadModel() {
@@ -586,7 +597,9 @@ export class PlayerSkeleton3D {
     this.index = index;
     this.side = index < 5 ? 'home' : 'away';
     this.root = new T.Group();
-    this.lock = [0, 1].map(() => ({ p: new V(), last: new V(), from: new V(), q: new Q(), toeQ: new Q() }));
+    this.lock = [0, 1].map(() => ({
+      p: new V(), last: new V(), from: new V(), offset: new V(), ankle: new V(), q: new Q(), toeQ: new Q(),
+    }));
     this.materials = [];
     this.meshes = [];
     if (!assets) {
@@ -619,7 +632,8 @@ export class PlayerSkeleton3D {
       this.saved = this.bones.map(() => new Q());
       this.lastPose = this.bones.map(() => new Q());
       this.savedHip = new V();
-      this.matRim = sticker(this.sideColor, 0.012);
+      this.lastHip = new V();
+      this.matRim = sticker(this.sideColor, 0.0095);
     }
     this.setIdentity(initialPlayer);
     this.reset();
@@ -633,6 +647,7 @@ export class PlayerSkeleton3D {
     this.yaw = this.facing = (s * PI) / 2;
     this.age = this.speed = this.jumpHeight = this.vx = this.vz = this.height = 0;
     this.action = 'idle_ready';
+    this.defRole = null;
     this.hasBall = !this.index;
     this.ballHand = this.baseHand = 'R';
     this.awakened = this.hardHit = this.airborne = false;
@@ -646,11 +661,18 @@ export class PlayerSkeleton3D {
     this.moveRig = null;
     this.cut = true;
     this.reverse = false;
+    this.sliding = false;
+    this.leadDir = 1;
+    this.contestSide = 'L';
+    this.prevJumpHeight = this.peakJump = this.landingAmp = this.landingT = this.landingDip = 0;
     this.w = { idle: 1, walk: 0, jog: 0, run: 0 };
     this.phi = (this.index * 0.317) % 1;
     this.look = this.pitch = this.twist = this.ys = this.shuffle = this.recoil = this.recoilX = this.recoilZ = 0;
     this.F = { ax: 0, az: 0, x: 0, z: 0, ux: 0, uz: 0, go: 0, stop: 0, rev: 0, low: 0, fast: 0, air: 0 };
-    for (const l of this.lock) Object.assign(l, { on: false, w: 0, st: 0, up: 0, step: 0 });
+    for (const l of this.lock) {
+      Object.assign(l, { on: false, placed: false, w: 0, st: 0, up: 0, step: 0, width: 0 });
+      l.offset.setScalar(0);
+    }
     this.prevSample = null;
   }
 
@@ -740,6 +762,7 @@ export class PlayerSkeleton3D {
     if (jump) this.resetMotion();
     this.prevSample = jump ? null : this.sample;
     this.sample = p;
+    this.defRole = p.defRole ?? null;
     this.x = x;
     this.z = z;
     this.facing = p.facing ?? this.facing;
@@ -787,7 +810,11 @@ export class PlayerSkeleton3D {
     let ax = (vx - F.vx) / dt,
       az = (vz - F.vz) / dt;
     const m = Math.hypot(ax, az),
-      rev = ax * vx + az * vz < 0 && m > 3 ? sat((m * 0.11 - v - 0.1) / 0.3) : 0;
+      turn = (F.vx * vx + F.vz * vz) / max(0.01, v * Math.hypot(F.vx, F.vz)),
+      rev = m > 3 ? max(
+        ax * vx + az * vz < 0 ? sat((m * 0.11 - v - 0.1) / 0.3) : 0,
+        sat(0.65 - turn) * sat(v / 2)
+      ) : 0;
     F.vx = vx;
     F.vz = vz;
     if (m > 11) {
@@ -818,17 +845,34 @@ export class PlayerSkeleton3D {
   }
 
   locomotion(dt, action, face, vx, vz) {
-    const slide = action === 'defensive_slide',
-      screen = action === 'set_screen';
-    const v = (this.speed = screen ? 0 : Math.hypot(vx, vz)),
+    const fSin = sin(face),
+      fCos = cos(face),
+      fwdVel = vx * fSin + vz * fCos,
+      latVel = vx * fCos - vz * fSin,
+      v = (this.speed = action === 'set_screen' ? 0 : Math.hypot(vx, vz)),
       F = this.feel(vx, vz, dt);
+    const defending = action === 'defensive_slide',
+      activeSlide = defending && v <= 3.4 && !(abs(fwdVel) > abs(latVel) * 1.35 && v > 2.2);
+    this.sliding = activeSlide;
+    this.sealing = action === 'post_up' || (action === 'rebound_boxout' && this.jumpHeight <= 0.04);
+    if (activeSlide || this.sealing) {
+      this.latVel = latVel;
+      this.fwdVel = fwdVel;
+      if (abs(latVel) > 0.05 && Math.sign(latVel) !== this.leadDir) {
+        // A change of direction must not swap the support and swing legs mid-step.
+        if (!this.cut) this.shuffle = (this.shuffle + 0.5) % 1;
+        this.leadDir = Math.sign(latVel);
+      }
+      const slideStride = (this.slideStride = (0.36 + 0.105 * min(v, 3.4)) * this.root.scale.y);
+      this.shuffle = (this.shuffle + (dt * v) / max(0.28, slideStride)) % 1;
+    }
     const vd = atan2(vx, vz),
       diff = abs(wrap(vd - face));
-    this.reverse = diff > (this.reverse ? 1.65 : 2.05) && (v < 3.3 || slide);
+    this.reverse = !defending && diff > (this.reverse ? 1.65 : 2.05) && v < 3.3;
     const back = this.reverse ? -1 : 1;
     let body = face;
     if (
-      !slide &&
+      !activeSlide &&
       !this.cinema &&
       v > 0.4 &&
       !['jump_shot', 'dunk', 'post_up', 'pass', 'closeout_contest'].includes(action)
@@ -850,7 +894,8 @@ export class PlayerSkeleton3D {
       this.hip.position.copy(this.savedHip);
     }
     const w = this.w,
-      g = slide ? 0 : v / this.root.scale.y,
+      // The shuffle has its own two-axis foot cycle. Chase uses the full gait.
+      g = activeSlide ? 0 : v / this.root.scale.y,
       walk = sat((g - 0.07) / 0.81),
       jog = sat((g - 1.12) / 1.55),
       run = sat((g - 2.8) / 1.0);
@@ -865,9 +910,9 @@ export class PlayerSkeleton3D {
       this.root.scale.y;
     const style = { dribbler: 0.86, playmaker: 0.95, slasher: 1.03, power: 1.12, rim: 1.15 }[this.profile.style];
     const length = (stride(v, base, F, w, sw) * style) / (1 + 0.16 * this.hv);
-    const rate = v / length / (1 - F.air * cos((this.phi - GAIT.mid) * 4 * PI));
-    this.phi = (this.phi + back * min(3.15, rate) * dt + 2) % 1;
-    this.shuffle = (this.shuffle + (dt * v) / (0.63 + 0.09 * v)) % 1;
+    let cadence = min(3.15, v / length / (1 - F.air * cos((this.phi - GAIT.mid) * 4 * PI)));
+    if (action === 'closeout_contest' && this.jumpHeight < 0.018 && v > 0.35) cadence *= 1.3;
+    this.phi = (this.phi + back * cadence * dt + 2) % 1;
     for (const k of walkKeys) {
       const a = this.actions[k];
       a.setEffectiveWeight(w[k]);
@@ -883,23 +928,27 @@ export class PlayerSkeleton3D {
     this.head.scale.setScalar(1.16 / Math.sqrt(this.root.scale.y));
   }
 
-  weigh(action, t, ball, dt) {
+  weigh(action, t, ball, dt, phase) {
     const F = this.F,
       sy = sin(this.yaw),
       cy = cos(this.yaw),
       k = this.hv * sat(this.speed / 3);
     const cross = action === 'crossover',
-      drive = action === 'dribble_drive' || cross;
-    const post = action === 'post_up',
-      screen = action === 'set_screen';
-    const rise = action === 'jump_shot' || action === 'dunk' || action === 'closeout_contest';
-    const shift = cross ? sin(PI * 2 * t * 1.25) : 0;
-    const dip = rise ? 0.145 * (1 - smoothstep(t, 0.075, 0.245)) : 0;
-    const low =
-      action === 'defensive_slide' ? 0.165 : screen || post || action === 'rebound_boxout' ? 0.105 : drive ? 0.063 : 0;
+      drive = action === 'dribble_drive' || cross || (this.hasBall && action === 'idle_ready'),
+      post = action === 'post_up',
+      screen = action === 'set_screen',
+      shoot = action === 'jump_shot';
+    const shift = cross ? sin(PI * 2.5 * t) * smoothstep(t, 0, 0.08) : 0;
+    const dip = shoot ? 0.145 * (1 - smoothstep(t, 0.06, 0.20))
+      : action === 'dunk' ? 0.145 * (1 - smoothstep(t, 0.075, 0.245)) : 0;
+    let low = (this.deny ? 0.058 : 0.045) * this.roleW;
+    if (this.sliding) low = 0.088 + 0.012 * abs(sin(2 * PI * this.shuffle)) * sat(this.speed / 0.6);
+    else if (screen) low = 0.088;
+    else if (post || (action === 'rebound_boxout' && this.jumpHeight <= 0.04)) low = 0.095;
+    else if (action === 'closeout_contest') low = 0.068 * (1 - sat(this.jumpHeight / 0.08));
+    else if (drive) low = 0.063 + 0.022 * (1 - phase);
     const drop =
-      low +
-      dip +
+      low + dip + this.landingDip +
       0.045 * F.go +
       0.11 * F.low +
       0.03 * F.fast +
@@ -908,11 +957,14 @@ export class PlayerSkeleton3D {
     this.hip.position.x += shift * 0.086;
     this.root.updateMatrixWorld(true);
     const forward = F.x * sy + F.z * cy,
-      lateral = F.x * cy - F.z * sy;
+      lateral = F.x * cy - F.z * sy,
+      bank = F.rev * clamp(lateral * 2 + this.ys * 0.07, -1, 1);
+    if (bank) spin(this.hip, up, 0.12 * bank);
     axis.set(cy, 0, -sy);
     const lean =
       clamp(0.32 * forward, -0.28, 0.32) +
-      (drive ? 0.24 : post ? -0.15 : screen ? 0.12 : 0.045) +
+      (cross ? 0.27 : drive ? 0.24 : post ? -0.15 : screen ? 0.12 : 0.045) +
+      0.08 * (this.landingDip / 0.12) + (screen ? 0.13 * this.recoil : 0) +
       this.recoilX * 0.28 * sin(this.facing) +
       this.recoilZ * 0.28 * cos(this.facing);
     spin(this.spine, axis, lean);
@@ -920,18 +972,30 @@ export class PlayerSkeleton3D {
     spin(
       this.spine,
       axis,
-      -0.33 * lateral - 0.32 * shift - 0.3 * (this.recoilX * cos(this.facing) - this.recoilZ * sin(this.facing))
+      -0.33 * lateral - 0.32 * shift - 0.09 * bank - 0.3 * (this.recoilX * cos(this.facing) - this.recoilZ * sin(this.facing))
     );
-    spin(this.chest, up, 0.7 * this.twist + 0.44 * shift + (post ? 0.42 : action === 'jump_shot' ? 0.17 : 0));
-    for (let j = 0; j < 2; j++)
-      if (F.low + k > 0.02) spin(this.arms[j][0], axis, (j ? -1 : 1) * (0.42 * F.low + 0.16 * k));
+    const ballYaw = atan2(this.ballLocalX, this.ballLocalZ);
+    const twist = 0.7 * this.twist + 0.44 * shift + 0.08 * bank +
+      (post ? 0.42 : shoot ? 0.16 * (this.ballHand === 'R' ? 1 : -1) : 0) +
+      clamp(ballYaw * 0.24, -0.26, 0.26) * this.roleW;
+    spin(this.chest, up, twist);
+    if (action === 'dunk' && this.jumpHeight > 0.14) {
+      const tuckW = sat((this.jumpHeight - 0.14) / 0.45);
+      axis.set(cy, 0, -sy);
+      for (let j = 0; j < 2; j++) {
+        // A positive rotation about local X carries a downward shin back toward -Z.
+        spin(this.legs[j][0], axis, -(j ? 0.34 : 0.20) * tuckW);
+        spin(this.legs[j][1], axis, (j ? 0.58 : 0.44) * tuckW);
+      }
+    }
     if (!ball) return;
     vec.setFromMatrixPosition(this.head.matrixWorld);
     const dx = (ball.x ?? ball[0]) - vec.x,
       dz = (ball.z ?? ball[2]) - vec.z,
       far = Math.hypot(dx, dz);
-    const yaw = wrap(atan2(dx, dz) - this.yaw - 0.7 * this.twist);
-    this.look = damp(this.look, far < 0.35 ? 0 : clamp(yaw, -1.05, 1.05) * (abs(yaw) > 2.4 ? 0.35 : 1), 8, dt);
+    const yaw = wrap(atan2(dx, dz) - this.yaw - twist),
+      range = 1.05 + 0.16 * this.roleW;
+    this.look = damp(this.look, far < 0.35 ? 0 : clamp(yaw, -range, range) * (abs(yaw) > 2.4 ? 0.35 : 1), 8, dt);
     this.pitch = damp(this.pitch, clamp(atan2(vec.y - (ball.y ?? ball[1]), far), -0.55, 0.42) - lean * 0.62, 9, dt);
     spin(this.neck, up, 0.45 * this.look);
     spin(this.head, up, 0.55 * this.look);
@@ -941,47 +1005,69 @@ export class PlayerSkeleton3D {
   basketball(action, t, phase) {
     const cross = action === 'crossover',
       shoot = action === 'jump_shot',
-      dunk = action === 'dunk';
+      dunk = action === 'dunk',
+      aiming = this.cinema?.armsAim;
     const two = this.cinema?.twoHand ?? (this.pos === 'C' || this.pos === 'PF');
-    const turn = smoothstep(t, 0.105, 0.32);
     for (let j = 0; j < 2; j++) {
       const [arm, elbow, hand, fingers] = this.arms[j],
         s = j ? -1 : 1,
-        side = j ? 'R' : 'L';
-      const main = side === this.ballHand;
-      let x = 0.19,
-        y = 1.14,
-        z = 0.32,
-        px = s * 0.44,
-        py = -1,
-        pz = -0.55,
-        wrist = 0,
-        flick = 0;
-      const target = this.cinema?.armsAim?.[side] ?? (main ? this.cinema?.armsAim : null);
+        side = j ? 'R' : 'L',
+        main = side === this.ballHand,
+        contest = side === this.contestSide;
+      const target = aiming?.[side] ?? (main && (aiming?.isVector3 || Array.isArray(aiming)) ? aiming : null);
+      let x = 0.19, y = 1.14, z = 0.32,
+        px = s * 0.44, py = -1, pz = -0.55,
+        wrist = 0, flick = 0, weight = 1;
       if (cross || action === 'dribble_drive' || (this.hasBall && action === 'idle_ready')) {
         if (main) {
-          x = cross ? 0.13 + 0.24 * phase : 0.37;
-          y = 0.76 + 0.34 * phase;
-          z = 0.34 + 0.08 * (1 - phase);
-          wrist = 0.36 - 0.52 * phase;
+          x = cross ? 0.06 + 0.28 * phase : 0.34;
+          y = cross ? 0.72 + 0.32 * phase : 0.78 + 0.30 * smoothstep(phase, 0.12, 0.95);
+          z = cross ? 0.36 + 0.09 * (1 - phase) : 0.34 + 0.08 * (1 - phase);
+          wrist = lerp(0.48, -0.32, smoothstep(phase, 0.15, 0.92));
+          px = s * 0.42;
+          py = -0.92;
+          pz = -0.58;
         } else {
-          x = 0.49;
-          y = 1.19;
-          z = 0.38;
-          px = s;
+          x = cross ? 0.24 + 0.10 * phase : 0.34;
+          y = cross ? 0.95 + 0.13 * phase : 1.08;
+          z = cross ? 0.33 : 0.30;
+          px = s * 0.62;
+          py = -0.68;
+          pz = -0.52;
         }
       } else if (shoot) {
-        x = main ? 0.106 : 0.14 + 0.12 * turn;
-        y = 1.28 + (main ? 0.61 : 0.39) * turn;
-        z = 0.36 - 0.14 * turn;
-        px = s * 0.08;
-        pz = 0.8;
-        wrist = main ? lerp(-0.82, 0.94, smoothstep(t, 0.27, 0.39)) : -0.29;
+        const lift = smoothstep(t, 0.09, 0.28),
+          rel = smoothstep(t, 0.25, 0.36);
+        weight = 1 - smoothstep(t, 0.64, 0.85);
+        if (main) {
+          x = 0.105;
+          y = 1.24 + 0.64 * lift + 0.07 * rel;
+          z = 0.36 - 0.14 * lift + 0.04 * rel;
+          px = s * 0.06;
+          py = -0.65;
+          pz = 0.88;
+          wrist = lerp(-0.88, 1.05, rel);
+        } else {
+          x = 0.13 + 0.06 * lift;
+          y = 1.25 + 0.44 * lift;
+          z = 0.35 - 0.10 * lift;
+          wrist = -0.26;
+        }
       } else if (dunk) {
-        x = main || two ? 0.17 : 0.51;
-        y = main || two ? 1.72 + 0.25 * turn : 1.26;
-        z = main || two ? lerp(-0.26, 0.23, smoothstep(t, 0.17, 0.43)) : 0.15;
-        wrist = 0.66 * smoothstep(t, 0.36, 0.5);
+        if (main || two) {
+          const reach = smoothstep(t, 0.17, 0.43);
+          x = 0.17;
+          y = lerp(1.66, 1.98, reach);
+          z = lerp(-0.22, 0.28, reach);
+          wrist = 0.85 * smoothstep(t, 0.36, 0.5);
+        } else {
+          x = 0.44;
+          y = 1.28;
+          z = 0.14;
+          px = s * 0.65;
+          py = -0.75;
+          pz = -0.45;
+        }
       } else if (action === 'pass') {
         const fire = smoothstep(t, 0.038, 0.2);
         x = 0.1 + 0.086 * fire;
@@ -991,40 +1077,152 @@ export class PlayerSkeleton3D {
         wrist = 0.51 * fire;
         flick = s * 0.42 * fire;
       } else if (action === 'set_screen') {
-        x = -0.127;
-        y = 1.235 + j * 0.08;
-        z = 0.235;
-        px = s * 0.91;
-      } else if (action === 'defensive_slide' || action === 'post_up' || action === 'rebound_boxout') {
-        const high = (action === 'post_up' && main) || (action === 'rebound_boxout' && this.jumpHeight > 0.04);
-        x = high ? 0.24 : 0.65;
-        y = high ? 1.81 : 1.11 + 0.09 * sin(t * 7 + s);
-        z = high ? 0.22 : 0.17;
+        x = -0.115;
+        y = 1.22 + j * 0.065;
+        z = 0.24;
+        px = s * 0.85;
+        py = -0.75;
+        pz = -0.35;
+      } else if (this.sliding) {
+        if (contest) {
+          const microX = clamp(s * this.ballLocalX * 0.05, -0.024, 0.044),
+            microY = clamp((this.ballY - 1.2) * 0.07, -0.03, 0.08) + 0.024 * sin(t * 4.2);
+          x = 0.22 + microX;
+          y = 1.48 + microY;
+          z = 0.34;
+          px = s * 0.38;
+          py = -0.92;
+          pz = -0.25;
+          wrist = -0.35;
+        } else {
+          const digReach = 0.054 * sat(1.2 - this.ballY) * sat(this.ballLocalZ * 2);
+          x = 0.34;
+          y = 1.02 + 0.025 * sin(t * 5.2 + 1.1);
+          z = 0.32 + digReach;
+          px = s * 0.55;
+          py = -0.68;
+          pz = -0.58;
+          wrist = 0.16;
+          flick = -s * 0.24;
+        }
+      } else if (action === 'post_up') {
+        if (main) {
+          x = this.hasBall ? 0.28 : 0.26;
+          y = this.hasBall ? 0.96 + 0.22 * phase : 1.54 + 0.035 * sin(t * 5);
+          z = this.hasBall ? 0.32 : 0.34;
+          wrist = this.hasBall ? 0 : -0.35;
+        } else {
+          x = 0.33;
+          y = 1.14;
+          z = 0.22;
+          px = s * 0.68;
+          py = -0.62;
+          pz = -0.68;
+        }
+      } else if (action === 'rebound_boxout') {
+        if (this.jumpHeight > 0.04) {
+          x = 0.17;
+          y = 1.88 + 0.08 * sat(this.jumpHeight / 0.45);
+          z = 0.24;
+          px = s * 0.32;
+          py = -0.55;
+          pz = 0.62;
+          wrist = -0.45;
+        } else {
+          x = 0.36;
+          y = 1.08 + 0.024 * sin(t * 5 + s);
+          z = 0.24;
+          px = s * 0.72;
+          py = -0.58;
+          pz = -0.76;
+        }
+      } else if (action === 'closeout_contest') {
+        const up = this.jumpHeight > 0.05;
+        if (main) {
+          const rise = smoothstep(t, 0.02, 0.16);
+          x = 0.16;
+          y = lerp(1.52, up ? 1.94 : 1.90, rise);
+          z = 0.28;
+          px = s * 0.26;
+          py = -0.45;
+          pz = 0.55;
+          wrist = -0.38;
+        } else {
+          x = 0.28;
+          y = 1.16 + (up ? 0.10 : 0);
+          z = 0.24;
+          px = s * 0.55;
+          py = -0.82;
+          pz = -0.52;
+          wrist = 0.06;
+        }
+      } else if (action === 'celebrate') {
+        x = main ? 0.20 : 0.36;
+        y = main ? 1.92 : 1.78;
+        z = 0.20;
         px = s;
-      } else if (action === 'closeout_contest' || action === 'celebrate') {
-        x = main ? 0.19 : 0.43;
-        y = main ? 1.94 : 1.76;
-        z = 0.18;
-        px = s;
+      } else if (this.roleW) {
+        weight = 0.92 * this.roleW;
+        if (this.deny && contest) {
+          x = 0.38;
+          y = 1.34 + 0.022 * sin(t * 3.8);
+          z = 0.28;
+          px = s * 0.42;
+          py = -0.82;
+          pz = -0.45;
+          wrist = -0.28;
+          weight = 0.94 * this.roleW;
+        } else if (this.deny) {
+          x = 0.24;
+          y = 1.05;
+          z = 0.25;
+          px = s * 0.45;
+          py = -0.82;
+          pz = -0.58;
+        } else {
+          x = 0.26 + 0.014 * sin(t * 2.4 + s);
+          y = (this.role === 'drop' ? 1.16 : 1.12) + 0.016 * sin(t * 2.1 + s);
+          z = 0.27;
+          px = s * 0.45;
+          py = -0.85;
+          pz = -0.55;
+        }
       } else if (!target) continue;
       goal.set(s * x, y, z).applyMatrix4(this.root.matrixWorld);
-      if (dunk && (main || two) && this.jumpHeight > 0.12 && goal.distanceTo(rim) < 1.2) goal.lerp(rim, turn);
-      if (target?.isVector3) goal.copy(target);
-      else if (Array.isArray(target)) goal.fromArray(target);
+      if (target) {
+        if (target.isVector3) goal.copy(target);
+        else goal.fromArray(target);
+        weight = 1;
+      } else if (dunk && (main || two) && this.jumpHeight > 0.12 && goal.distanceTo(rim) < 1.2) {
+        goal.lerp(rim, smoothstep(t, 0.17, 0.43));
+      }
+      if (weight <= 1e-4) continue;
       pole.set(px, py, pz).applyQuaternion(this.root.quaternion);
-      solveTwoBoneWorld(arm, elbow, hand, goal, pole);
-      // Direct the fingers independently of elbow flexion, without rolling the forearm.
-      fingers.updateWorldMatrix(false, false);
+      solveTwoBoneWorld(arm, elbow, hand, goal, pole, weight);
+      // Fade wrist control together with the elbow so the last frame matches mocap.
       vec.setFromMatrixPosition(hand.matrixWorld);
       goal.set(flick, -sin(wrist), cos(wrist)).applyQuaternion(this.root.quaternion).add(vec);
-      aimBoneWorld(hand, fingers, goal, shoot || dunk || action === 'pass' ? 0.93 : 0.57);
+      aimBoneWorld(hand, fingers, goal, weight * (shoot || dunk || action === 'pass' ? 0.93 : 0.57));
     }
   }
 
-  follow(action, dt) {
+  follow(poseKey, dt) {
     if (this.cut) this.transition = 0;
-    else if (this.lastAction !== action) this.transition = 0.105;
-    const k = this.transition > dt ? dt / this.transition : 1;
+    else if (this.lastAction !== poseKey) {
+      const action = this.cinema?.action ?? this.action;
+      const quick = action === 'jump_shot' || action === 'dunk' || action === 'screen_hit_stagger' ||
+        action === 'closeout_contest' || action === 'rebound_boxout';
+      this.transition = this.blendTime = quick ? 0.105 : action === 'idle_ready' ? 0.15 : 0.135;
+    }
+    // Consume the remaining fraction of a smoothstep, even if a new action
+    // interrupts the blend. Keep the hip translation on that same curve.
+    const left = this.transition;
+    this.transition = max(0, left - dt);
+    const k = this.transition > 0
+      ? 1 - smoothstep(this.transition, 0, this.blendTime) / smoothstep(left, 0, this.blendTime)
+      : 1;
+    if (k < 1) this.hip.position.lerp(this.lastHip, 1 - k);
+    this.lastHip.copy(this.hip.position);
     this.bones.forEach((bone, i) => {
       const q = bone.quaternion,
         last = this.lastPose[i];
@@ -1035,23 +1233,29 @@ export class PlayerSkeleton3D {
       }
       last.copy(q);
     });
-    this.transition = max(0, this.transition - dt);
-    this.lastAction = action;
+    this.lastAction = poseKey;
     this.root.updateMatrixWorld(true);
   }
 
   sole(j) {
+    const leg = this.legs[j],
+      a = leg[1].matrixWorld.elements,
+      b = leg[2].matrixWorld.elements,
+      c = leg[3].matrixWorld.elements,
+      p = assets.soles[j];
     let y = Infinity;
-    for (let k = 0; k < 2; k++) {
-      const e = this.legs[j][k + 2].matrixWorld.elements;
-      for (const p of assets.soles[j][k]) y = min(y, e[1] * p.x + e[5] * p.y + e[9] * p.z + e[13]);
+    for (let i = 0; i < p.length; i += 12) {
+      const h = a[1] * p[i] + a[5] * p[i + 1] + a[9] * p[i + 2] + a[13] * p[i + 3] +
+        b[1] * p[i + 4] + b[5] * p[i + 5] + b[9] * p[i + 6] + b[13] * p[i + 7] +
+        c[1] * p[i + 8] + c[5] * p[i + 9] + c[9] * p[i + 10] + c[13] * p[i + 11];
+      if (h < y) y = h;
     }
     return y - this.floorY;
   }
 
-  leg(j, target, q) {
+  leg(j, target, q, outward = 0.18) {
     const [u, k, f] = this.legs[j];
-    pole.set(j ? -0.1 : 0.1, 0, 1).applyQuaternion(this.root.quaternion);
+    pole.set(j ? -outward : outward, 0, 1).applyQuaternion(this.root.quaternion);
     solveTwoBoneWorld(u, k, f, target, pole, 1, q);
   }
 
@@ -1081,13 +1285,26 @@ export class PlayerSkeleton3D {
       sy = sin(this.yaw),
       cy = cos(this.yaw);
     const screen = action === 'set_screen',
-      slide = action === 'defensive_slide',
-      stand = v < 0.24 || screen;
+      slide = this.sliding,
+      shuffle = slide || this.sealing,
+      stand = screen || v < (shuffle ? 0.035 : 0.24),
+      stance = shuffle || stand,
+      outward = shuffle || screen || action === 'rebound_boxout' ? 0.34 : 0.18;
+    const width = screen ? 0.24 : slide ? 0.215 : this.sealing ? 0.235 :
+      this.roleW ? (this.deny ? 0.185 : 0.175) : 0.152;
+    const dirX = shuffle ? this.latVel / max(v, 1e-4) : 0,
+      dirZ = shuffle ? this.fwdVel / max(v, 1e-4) : 0,
+      stepSpan = shuffle ? this.slideStride * sat(v / 0.35) : 0;
     const pivot = this.F.low > 0.15 || abs(this.ys) > 1.6;
     const floor = this.floorY;
     const clip = this.w.run > this.w.jog ? 'run' : this.w.jog > this.w.walk ? 'jog' : 'walk';
-    for (let j = 0; j < 2; j++) {
-      const L = this.lock[j],
+    // Solve the support leg first. On cuts its locked footprint can differ
+    // from the constant-velocity prediction used for the swing trajectory.
+    const rightFirst = shuffle && !stand && (this.shuffle < 0.5) !== (this.leadDir > 0);
+    let below = Infinity;
+    for (let i = 0; i < 2; i++) {
+      const j = rightFirst ? 1 - i : i,
+        L = this.lock[j],
         s = j ? -1 : 1,
         [u, k, f, b] = this.legs[j];
       foot.setFromMatrixPosition(f.matrixWorld);
@@ -1096,22 +1313,34 @@ export class PlayerSkeleton3D {
       const vf = dt ? Math.hypot(foot.x - L.last.x, foot.z - L.last.z) / dt : 0;
       L.last.copy(foot);
       const grounded = !free && this.jumpHeight < 0.018;
+      if (!grounded) {
+        L.on = L.placed = false;
+        L.w = L.up = L.st = L.step = L.width = 0;
+        L.offset.setScalar(0);
+        below = min(below, this.sole(j));
+        continue;
+      }
       const low = toe.y - floor < (L.on ? 0.125 : 0.105) * hs;
       let contact =
         stand ||
         (low &&
           (GAIT[clip].st[j][Math.floor(this.phi * 48)] || vf < max(1.1, v * (L.on ? 1.1 : 0.94)) || (pivot && L.on)));
       let lift = 0;
-      if (slide || screen || stand) {
-        const lateral = this.F.vx * cy - this.F.vz * sy;
-        const dir = Math.sign(lateral) || 1,
-          p = (this.shuffle + (s === dir ? 0 : 0.5)) % 1,
-          q = sat(2 * p - 1);
-        const width = (0.63 + 0.09 * v) * sat(v / 0.5);
-        const dx =
-          s * (screen ? 0.295 : slide ? 0.32 : 0.152) * hs +
-          dir * width * (p < 0.5 ? 0.25 - p : smoothstep(q, 0, 1) * 0.5 - 0.25);
-        const dz = s * 0.033 * hs;
+      if (stance) {
+        // Use the neutral shoe pitch even if the outgoing run clip is at toe-off.
+        rotation.multiplyQuaternions(this.root.quaternion, GAIT.feet[j].q);
+        f.quaternion.multiplyQuaternions(worldRotation(k, parent).invert(), rotation);
+        b.quaternion.copy(GAIT.feet[j].toeQ);
+        f.updateMatrixWorld(true);
+        toe.setFromMatrixPosition(b.matrixWorld);
+        const lead = s === this.leadDir,
+          p = (this.shuffle + (lead ? 0 : 0.5)) % 1,
+          q = sat(2 * p - 1),
+          swing = smoothstep(q, 0, 1),
+          travel = stepSpan * (p < 0.5 ? 0.25 - p : swing * 0.5 - 0.25);
+        const stagger = slide ? (lead ? 0.055 : -0.048) : s * (this.deny && this.roleW ? 0.052 : 0.033);
+        const dx = s * width * hs + dirX * travel,
+          dz = stagger * hs + dirZ * travel;
         const x = this.root.position.x + dx * cy + dz * sy,
           z = this.root.position.z - dx * sy + dz * cy;
         toe.x += x - foot.x;
@@ -1119,34 +1348,64 @@ export class PlayerSkeleton3D {
         foot.x = x;
         foot.z = z;
         contact = stand || p < 0.5;
-        lift = 0.075 * sin(PI * q) * sat(v / 0.5);
+        if (!contact) {
+          // Carry any pivot/velocity correction out of toe-off, then converge
+          // on the next footprint without moving the locked support foot.
+          if (L.on) L.offset.subVectors(L.p, toe);
+          foot.x += L.offset.x * (1 - swing);
+          foot.z += L.offset.z * (1 - swing);
+          lift = (0.052 + 0.024 * sat(v / 2.8)) * sin(PI * q) * sat(v / 0.35);
+        }
       }
-      if (grounded && contact && (L.on || L.w < 0.15)) {
+      const wasLocked = L.on;
+      if (contact && (stance || L.on || L.w < 0.15)) {
         if (!L.on) {
           L.p.copy(toe);
           L.q.copy(rotation);
           L.toeQ.copy(b.quaternion);
           L.on = true;
+          L.width = stance ? width : 0;
         }
         const e = Math.hypot(L.p.x - toe.x, L.p.z - toe.z);
-        if (stand && !screen && (e > 0.083 || L.st) && !this.lock[1 - j].st) {
+        if (stand && (L.width !== width || L.st || (!screen && e > 0.083)) && !this.lock[1 - j].st) {
           if (!L.st) L.from.copy(L.p);
-          L.st = min(1, L.st + dt / 0.18);
+          L.st = min(1, L.st + dt / (screen ? 0.095 : 0.16));
           L.p.lerpVectors(L.from, toe, smoothstep(L.st, 0, 1));
           L.up = sin(PI * L.st) * min(0.056, 0.023 + e * 0.2) * hs;
           L.q.slerp(rotation, sat(dt * 18));
-          if (L.st >= 1) L.st = L.up = 0;
+          if (L.st >= 1) {
+            L.st = L.up = 0;
+            L.width = width;
+          }
         } else if (e > (stand ? 0.45 : 0.36)) L.on = false;
       } else L.on = false;
       if (!L.on || !stand) L.st = L.up = 0;
-      L.w = grounded ? (L.on ? min(1, L.w + dt * 60) : max(0, L.w - dt * (pivot ? 16 : 13))) : 0;
-      L.step = damp(L.step, !L.on && L.w > 0.02 ? 1 : 0, 20, dt);
+      L.w = L.on ? 1 : stance ? 0 : max(0, L.w - dt * (pivot ? 16 : 13));
+      L.step = stance ? 0 : damp(L.step, !L.on && L.w > 0.02 ? 1 : 0, 20, dt);
       const w = L.w;
-      if (!grounded) continue;
       const minHeight = this.sole(j);
       goal.copy(foot);
       goal.y +=
-        (slide || screen ? SOLE_CLEARANCE - minHeight : max(0, SOLE_CLEARANCE - minHeight)) + lift + 0.047 * L.step;
+        (stance ? SOLE_CLEARANCE - minHeight : max(0, SOLE_CLEARANCE - minHeight)) + lift + 0.047 * L.step;
+      if (shuffle && !stand && (!L.on || !wasLocked)) {
+        // A reversal can change the predicted landing point mid-stride.
+        // Limit only the free foot, never translate an existing floor lock.
+        if (L.placed) {
+          const distance = goal.distanceTo(L.ankle);
+          if (distance > 0) goal.lerp(L.ankle, 1 - min(1, dt * (3.4 + 2.2 * v) / distance));
+        }
+        if (i === 1) {
+          const support = this.lock[1 - j].ankle;
+          const gap = s * ((goal.x - support.x) * cy - (goal.z - support.z) * sy);
+          const push = s * max(0, 0.07 * hs - gap);
+          goal.x += push * cy;
+          goal.z -= push * sy;
+        }
+        if (L.on) {
+          L.p.x += goal.x - foot.x;
+          L.p.z += goal.z - foot.z;
+        }
+      }
       if (w > 0) {
         const reach =
           (hipWorld.setFromMatrixPosition(u.matrixWorld).distanceTo(axis.setFromMatrixPosition(k.matrixWorld)) +
@@ -1179,16 +1438,19 @@ export class PlayerSkeleton3D {
         rotation.slerp(restFoot, 1 - L.w);
         goal.lerp(ankle, L.w);
       }
-      this.leg(j, goal, rotation);
-      const correction = SOLE_CLEARANCE - this.sole(j);
-      if (correction > 0) {
+      this.leg(j, goal, rotation, outward);
+      let soleY = this.sole(j);
+      if (soleY < SOLE_CLEARANCE) {
         goal.setFromMatrixPosition(f.matrixWorld);
-        goal.y += correction;
-        this.leg(j, goal, rotation);
+        goal.y += SOLE_CLEARANCE - soleY;
+        this.leg(j, goal, rotation, outward);
+        soleY = this.sole(j);
       }
+      below = min(below, soleY);
+      L.ankle.setFromMatrixPosition(f.matrixWorld);
+      L.placed = true;
     }
-    const below = min(this.sole(0), this.sole(1));
-    const clearance = SOLE_CLEARANCE + (free ? 0.009 : 0);
+    const clearance = SOLE_CLEARANCE + (free ? 0.009 : 0.00001);
     if (below < clearance) {
       this.root.position.y += clearance - below;
       this.root.updateMatrixWorld(true);
@@ -1218,16 +1480,9 @@ export class PlayerSkeleton3D {
       vz = this.cut || !dt ? 0 : (z - root.position.z) / dt;
       root.position.set(x, v.floorY, z);
     } else mapSimToVenueWorld(v, this.simX, 0, this.simZ, root.position);
-    const maxJump =
-      a === 'jump_shot'
-        ? 0.62
-        : a === 'dunk'
-          ? 0.95
-          : a === 'closeout_contest'
-            ? 0.42
-            : a === 'rebound_boxout'
-              ? 0.53
-              : 0;
+    // A grounded closeout or box-out is not itself a request to jump.
+    const maxJump = a === 'jump_shot' ? 0.62 : a === 'dunk' ? 0.95 : 0;
+    if (sample?.y > 0) this.airborne = true;
     this.jumpHeight = max(
       0,
       o?.y ??
@@ -1235,6 +1490,16 @@ export class PlayerSkeleton3D {
           ? ((sample?.y ?? this.height) * v.rimHeightAboveSurface) / 3.05
           : maxJump * sin(PI * sat((t - 0.115) / 0.535)))
     );
+    this.peakJump = max(this.peakJump, this.jumpHeight);
+    // At high refresh rates there may be several samples in the 25–40 mm band.
+    if (this.peakJump > 0.04 && this.prevJumpHeight > 0.025 && this.jumpHeight <= 0.025) {
+      this.landingAmp = clamp(0.055 + this.peakJump * 0.11, 0.055, 0.145);
+      this.landingT = this.peakJump = 0;
+    }
+    this.prevJumpHeight = this.jumpHeight;
+    if (this.jumpHeight > 0.04) this.landingAmp = 0;
+    const u = sat((this.landingT += dt) / 0.24);
+    this.landingDip = this.landingAmp && u < 1 ? this.landingAmp * sin(PI * u) * Math.exp(-2.2 * u) : 0;
     root.position.y += this.jumpHeight;
     // An explicit hand from the simulation already includes its crossover switch.
     this.ballHand =
@@ -1243,7 +1508,7 @@ export class PlayerSkeleton3D {
         ? this.baseHand === 'R'
           ? 'L'
           : 'R'
-        : this.baseHand);
+        : sample?.ballHand ?? this.baseHand);
     this.matRim.color.set(this.silhouette ? this.silColor : this.sideColor);
     if (this.awakened && !this.silhouette) this.matRim.color.multiplyScalar(1 + 0.095 * sin(time * 9));
     for (const mat of this.materials) {
@@ -1251,6 +1516,18 @@ export class PlayerSkeleton3D {
       mat.userData.cel.uAwaken.value = this.awakened ? 1 : 0;
     }
     this.locomotion(dt, a, face, vx, vz);
+    const defRole = (this.role = o?.defRole ?? sample?.defRole ?? this.defRole ?? null);
+    this.deny = defRole === 'deny' || defRole === 'chaser';
+    const offBall = !this.hasBall && (this.deny || defRole === 'help_shell' || defRole === 'drop');
+    this.roleW = !offBall ? 0 : a === 'idle_ready' ? 1 :
+      a === 'jog' ? 1 - smoothstep(this.speed, this.deny ? 1.1 : 1.05, 1.95) : 0;
+    const dx = (ball?.x ?? ball?.[0] ?? root.position.x) - root.position.x,
+      dz = (ball?.z ?? ball?.[2] ?? root.position.z) - root.position.z;
+    this.ballLocalX = dx * cos(this.yaw) - dz * sin(this.yaw);
+    this.ballLocalZ = dx * sin(this.yaw) + dz * cos(this.yaw);
+    this.ballY = (ball?.y ?? ball?.[1] ?? v.floorY + 1.2) - v.floorY;
+    if (this.ballLocalX > 0.22) this.contestSide = 'L';
+    else if (this.ballLocalX < -0.22) this.contestSide = 'R';
     if (this.fallback) {
       for (let j = 0; j < 2; j++) {
         const k = j * 3,
@@ -1264,8 +1541,10 @@ export class PlayerSkeleton3D {
       return;
     }
     rim.fromArray(this.side === 'home' ? v.rimPlus : v.rimMinus);
-    this.weigh(a, t, o?.lookTarget ?? (this.hasBall || a === 'jump_shot' || a === 'dunk' ? rim : ball), dt);
-    this.basketball(a, t, o?.phase ?? phase);
+    const gaze = o?.lookTarget ?? (this.hasBall || a === 'jump_shot' || a === 'dunk' ? rim : ball);
+    phase = sat(o?.phase ?? phase);
+    this.weigh(a, t, gaze, dt, phase);
+    this.basketball(a, t, phase);
     const move =
       o?.moveClip ??
       (a === 'screen_hit_stagger'
@@ -1277,7 +1556,11 @@ export class PlayerSkeleton3D {
           : null);
     const mirror = o?.mirror ?? this.recoilX * cos(this.facing) - this.recoilZ * sin(this.facing) < 0;
     applyMovePose(this, move, o?.moveTime ?? t, dt, { mirror, cut: this.cut, weight: o?.weight ?? 1 });
-    this.follow(move || a, dt);
+    const pose = a === 'defensive_slide' && !this.sliding ? 'defensive_chase' :
+      a === 'rebound_boxout' && this.jumpHeight > 0.04 ? 'rebound_reach' : a;
+    const hand = this.sliding || (this.deny && this.roleW) ? this.contestSide :
+      a === 'crossover' || a === 'dribble_drive' || a === 'idle_ready' && this.hasBall ? this.ballHand : '';
+    this.follow((move || pose) + '|' + (defRole || '') + '|' + hand, dt);
     // The extra CMU tracks were captured in a different shoe. Ground their
     // standing poses without cancelling the airborne part of a celebration.
     if (move && this.jumpHeight < 0.018) {
@@ -1287,8 +1570,10 @@ export class PlayerSkeleton3D {
       this.hip.updateMatrixWorld(true);
     }
     this.plant(dt, a, !!move);
-    this.recoilX *= Math.exp(-9 * dt);
-    this.recoilZ *= Math.exp(-9 * dt);
+    const recovery = Math.exp(-9 * dt);
+    this.recoil *= recovery;
+    this.recoilX *= recovery;
+    this.recoilZ *= recovery;
     this.cut = false;
   }
 
@@ -1344,6 +1629,15 @@ export class PlayerRigManager {
       opacity: 0.63,
       depthWrite: false,
     });
+    const alpha = new T.InstancedBufferAttribute(new Float32Array(10).fill(1), 1).setUsage(T.DynamicDrawUsage);
+    this.shadows.geometry.setAttribute('aShadowAlpha', alpha);
+    this.shadows.material.customProgramCacheKey = () => 'court-shadow-v1';
+    this.shadows.material.onBeforeCompile = (shader) => {
+      shader.vertexShader = 'attribute float aShadowAlpha; varying float vShadowAlpha;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvShadowAlpha = aShadowAlpha;');
+      shader.fragmentShader = 'varying float vShadowAlpha;\n' +
+        shader.fragmentShader.replace('#include <opaque_fragment>', 'diffuseColor.a *= vShadowAlpha;\n#include <opaque_fragment>');
+    };
   }
 
   sync(s, b, first) {
@@ -1370,6 +1664,7 @@ export class PlayerRigManager {
 
   update(dt, time, v, sun, ball, phase, prevSnap, snap, snapElapsed = 0, cinemaDt = dt) {
     const { rings, shadows, players } = this;
+    const shadowAlpha = shadows.geometry.attributes.aShadowAlpha;
     for (let i = 0; i < 10; i++) {
       const p = players[i];
       const h = (snap?.speed || 1) / 15;
@@ -1378,6 +1673,7 @@ export class PlayerRigManager {
       temp.copy(p.root.position);
       temp.y = v.floorY + 0.018;
       if (!p.root.visible) {
+        shadowAlpha.setX(i, 0);
         stamp.scale.setScalar(0);
         stamp.updateMatrix();
         this.highlights.setMatrixAt(i, stamp.matrix);
@@ -1392,15 +1688,19 @@ export class PlayerRigManager {
       rings.setMatrixAt(i, stamp.matrix);
       this.highlights.setMatrixAt(i, stamp.matrix);
       rings.setColorAt(i, p.hasBall ? gold : teamTint.set(p.sideColor));
-      const d = 0.25 + 0.44 * p.jumpHeight;
+      const d = 0.25 + 0.44 * p.jumpHeight,
+        air = sat(p.jumpHeight / 1.05),
+        sScale = 1 - 0.30 * air;
+      shadowAlpha.setX(i, 1 - 0.52 * air);
       stamp.position.set(temp.x - d * sun.x, temp.y - 0.01, temp.z - d * sun.z);
       stamp.rotation.y = atan2(sun.x, sun.z);
-      stamp.scale.set(0.31, 1, 0.57 + d * 0.38);
+      stamp.scale.set(0.31 * sScale, 1, (0.56 + 0.14 * air) * sScale);
       stamp.updateMatrix();
       shadows.setMatrixAt(i, stamp.matrix);
     }
-    this.highlights.instanceMatrix.needsUpdate = true;
-    rings.instanceColor.needsUpdate = rings.instanceMatrix.needsUpdate = shadows.instanceMatrix.needsUpdate = true;
+    shadowAlpha.needsUpdate = this.highlights.instanceMatrix.needsUpdate = true;
+    if (rings.instanceColor) rings.instanceColor.needsUpdate = true;
+    rings.instanceMatrix.needsUpdate = shadows.instanceMatrix.needsUpdate = true;
   }
 
   dispose() {

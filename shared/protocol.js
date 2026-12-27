@@ -54,6 +54,8 @@ export const API_ENDPOINTS = {
 // contacts holds up to four recent impacts. Deduplicate by id for 7 ticks. Each has kind,
 // x, y, z, intensity, label, actorId, targetId and side. Players have ballHand (L/R),
 // nullable contactBump (dx, dz, kind, intensity), rating/rtg (4.5–9.9) and ratingTier (S/A/B/C).
+// publicPlayer.defRole is null on offense and on both benches. Active defenders report
+// 'on_ball' | 'deny' | 'help_shell' | 'drop' | 'chaser' | 'transition', independent of action.
 // The 15 on-court actions are idle_ready, jog, sprint, dribble_drive, crossover, set_screen,
 // screen_hit_stagger, post_up, defensive_slide, closeout_contest, jump_shot, dunk,
 // rebound_boxout, pass and celebrate. Both benches also include ratings.

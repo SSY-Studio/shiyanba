@@ -145,6 +145,9 @@ const start = new V(),
 const from = new V(),
   to = new V(),
   origin = new V();
+const preUpper = new Q(),
+  preLower = new Q(),
+  preTip = new Q();
 export const worldRotation = (bone, out) =>
   out.setFromRotationMatrix(rotation.extractRotation(bone.matrixWorld)).normalize();
 
@@ -165,14 +168,22 @@ export function aimBoneWorld(bone, child, target, weight = 1) {
 
 // pole is a direction in world space. Never stretch bones even at full reach.
 export function solveTwoBoneWorld(upper, lower, tip, target, pole, weight = 1, tipRotation = null) {
+  const w = clamp(weight, 0, 1);
+  if (w <= 1e-4) return;
   start.setFromMatrixPosition(upper.matrixWorld);
   joint.setFromMatrixPosition(lower.matrixWorld);
   end.setFromMatrixPosition(tip.matrixWorld);
   const l1 = start.distanceTo(joint),
     l2 = joint.distanceTo(end);
-  goal.lerpVectors(end, target, clamp(weight, 0, 1));
-  dir.subVectors(goal, start);
+  dir.subVectors(target, start);
   if (dir.lengthSq() < 1e-10 || l1 * l2 < 1e-9) return;
+  // Solve the full bend plane first. Moving the target toward the old wrist
+  // can flip the elbow even with an almost invisible IK weight.
+  if (w < 0.9999) {
+    preUpper.copy(upper.quaternion);
+    preLower.copy(lower.quaternion);
+    if (tipRotation) preTip.copy(tip.quaternion);
+  }
   const d = clamp(dir.length(), Math.abs(l1 - l2) + 0.001, (l1 + l2) * 0.9998);
   dir.normalize();
   bend.copy(pole).addScaledVector(dir, -pole.dot(dir));
@@ -192,5 +203,10 @@ export function solveTwoBoneWorld(upper, lower, tip, target, pole, weight = 1, t
   tip.updateWorldMatrix(false, false);
   aimBoneWorld(lower, tip, goal);
   if (tipRotation) tip.quaternion.copy(worldRotation(lower, parent).invert().multiply(tipRotation));
-  tip.updateMatrixWorld(true);
+  if (w < 0.9999) {
+    upper.quaternion.copy(preUpper.slerp(upper.quaternion, w));
+    lower.quaternion.copy(preLower.slerp(lower.quaternion, w));
+    if (tipRotation) tip.quaternion.copy(preTip.slerp(tip.quaternion, w));
+    upper.updateMatrixWorld(true);
+  } else tip.updateMatrixWorld(true);
 }

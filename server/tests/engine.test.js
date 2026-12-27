@@ -445,9 +445,11 @@ function game(seed,speed=1) {
   return new MatchEngine({db,homeTeam:team(db,user),awayTeam:team(db,rival),seed,speed});
 }
 
+// Both playback and payload tests need a naturally tied fourth quarter.
+const overtimeSeed=157;
+
 test('fast-forward completes under 100 ms with the same game as 1x and 4x, including overtime',()=>{
-  // This seed reaches the end of regulation in a tie.
-  const seed=24;
+  const seed=overtimeSeed;
   const fast=game(seed);
   const frames=[];
   fast.on(evt.SNAPSHOT,s=>frames.push(s));
@@ -810,6 +812,7 @@ test('six play phases, 15 poses, hand changes, real handoffs and measured releas
     const oldHand=play.attack[play.carrier].ballHand;
     g.advance();
     const s=g.snapshot(), context=s.playContext;
+    verifyDefensiveRoles(s);
     const index=PLAY_PHASES.indexOf(context.phase);
     assert.ok(index>=0 && context.stepLabel.length);
     if (play===g.play) assert.ok(index>=lastPhase);
@@ -856,6 +859,215 @@ test('six play phases, 15 poses, hand changes, real handoffs and measured releas
   assert.deepEqual(events,g.shots);
   assert.deepEqual(events.map(s=>s.contestDist),releases);
   g.dispose();
+});
+
+const defensiveRoles=new Set(['on_ball','deny','help_shell','drop','chaser','transition']);
+
+function verifyDefensiveRoles(s) {
+  for (const a of s.players) {
+    if (a.side===s.possession) assert.equal(a.defRole,null);
+    else if (s.playContext.phase==='transition') assert.equal(a.defRole,'transition');
+    else assert.ok(defensiveRoles.has(a.defRole));
+  }
+  for (const bench of [s.homeBench,s.awayBench]) {
+    for (const a of bench) assert.equal(a.defRole,null);
+  }
+}
+
+test('defensive assignments follow possession and survive a substitution starting at tick zero',()=>{
+  const g=game(41);
+  verifyDefensiveRoles(g.snapshot());
+  g.activeTactics.home.defenseScheme='box_one';
+  g.begin('away');
+  const p=g.play;
+  while (p.age<p.setupAt) g.advance();
+  const out=p.defense[p.lockSlot], into=g.benches.home[0], role=out.defRole;
+  assert.ok(role==='on_ball' || role==='chaser');
+  g.swap(out,into);
+  const s=g.snapshot();
+  verifyDefensiveRoles(s);
+  assert.equal(s.players.find(a=>a.id===into.id).defRole,role);
+  assert.equal(s.homeBench.find(a=>a.id===out.id).defRole,null);
+  g.dispose();
+});
+
+// Count a frame once if any player has at least four other players (either
+// team) within 2.5 m. Offense spacing is the mean of five nearest teammates.
+function sampleHalfCourt(g,stats) {
+  const p=g.play;
+  if (p.fast || p.quick || p.phaseIndex<1 || p.phaseIndex>3) return;
+  stats.frames++;
+  for (const a of p.attack) {
+    let nearest=Infinity;
+    for (const b of p.attack) {
+      if (b!==a) nearest=Math.min(nearest,(a.x-b.x)**2+(a.z-b.z)**2);
+    }
+    stats.distance+=Math.sqrt(nearest);
+  }
+  for (const a of g.bodies) {
+    let count=0;
+    for (const b of g.bodies) {
+      if ((a.x-b.x)**2+(a.z-b.z)**2<=2.5**2 && ++count===5) {
+        stats.clumps++;
+        return;
+      }
+    }
+  }
+}
+
+function verifySpacing(stats,label) {
+  const mean=stats.distance/(5*stats.frames), rate=stats.clumps/stats.frames;
+  assert.ok(stats.frames>1000,label+' sample size');
+  assert.ok(mean>=3.8,label+' nearest teammate '+mean+' m');
+  assert.ok(rate<0.05,label+' crowded frames '+rate);
+}
+
+function verifyReboundCrowd(g) {
+  const rimX=COURT_SIM.hoopOffsetFromCenter*g.play.dir;
+  const crowd=g.bodies.filter(a=>(a.x-rimX)**2+a.z**2<=2.5**2);
+  assert.ok(crowd.length<6);
+}
+
+test('full-game spacing, transition running, slide percentiles and rebound shape',()=>{
+  const g=game(41), stats={frames:0,distance:0,clumps:0}, slides=[];
+  let transition=0, running=0, finishes=0, safety=0, triangle=0;
+  while (!g.completed) {
+    g.advance();
+    const p=g.play;
+    sampleHalfCourt(g,stats);
+    const count=p.defense.filter(d=>d.action==='defensive_slide').length;
+    slides.push(count);
+    if (!p.phaseIndex) {
+      transition++;
+      assert.equal(count,0);
+      running+=p.defense.filter(d=>d.action==='sprint' || d.action==='jog').length;
+      if (p.passes.length) assert.ok(p.passes[0].start<20);
+    }
+    if (p.phaseIndex!==4) continue;
+    verifyReboundCrowd(g);
+    // Check arrival on the last airborne tick. A shooting guard must finish
+    // his jump before retreating and doesn't count as a safety.
+    if (p.fast || p.quick || p.age!==p.releaseAt+p.flightTime-1 || p.shooter===p.attack[0]) continue;
+    finishes++;
+    if (p.attack[0].x*p.dir<=6.5) safety++;
+    const [, ,sf,pf,c]=p.defense;
+    if (sf.z>0 && pf.z<0 && Math.abs(c.z)<1.5 &&
+        p.defense.slice(2).every(d=>d.action==='rebound_boxout')) triangle++;
+  }
+  verifySpacing(stats,'game(41)');
+  slides.sort((a,b)=>a-b);
+  assert.ok(slides[Math.ceil(slides.length*0.5)-1]<=1);
+  assert.ok(slides[Math.ceil(slides.length*0.95)-1]<=2);
+  assert.ok(transition>1000 && running/(5*transition)>=0.8);
+  assert.ok(finishes>30 && safety/finishes>=0.8);
+  assert.ok(triangle>0);
+  g.dispose();
+});
+
+const playbooks=['horns_pnr','five_out','princeton','iso_clutch'];
+const defenses=['man_to_man','zone_23','box_one','switch_all','full_press'];
+
+test('each playbook maintains spacing across five defenses with both teams attacking',()=>{
+  for (const book of playbooks) for (const scheme of defenses) {
+    const g=game(41);
+    const stats={frames:0,distance:0,clumps:0};
+    let paint=0, frames=0, skips=0;
+    function setMatchup() {
+      for (const side of ['home','away']) {
+        g.activeTactics[side].offensePlay=book;
+        g.activeTactics[side].defenseScheme=scheme;
+      }
+    }
+    setMatchup();
+    g.begin('home');
+    while (!g.completed) {
+      const quarter=g.quarter;
+      g.advance();
+      // Restore the tested matchup after the AI's adjustments at the break.
+      if (g.quarter!==quarter) {
+        setMatchup();
+        g.refreshMatchup();
+      }
+      const p=g.play;
+      for (const d of p.defense) {
+        if (d.action==='defensive_slide') assert.equal(d.defRole,'on_ball');
+      }
+      if (p.phaseIndex===4) verifyReboundCrowd(g);
+      if (p.fast || p.quick || p.phaseIndex<1 || p.phaseIndex>3) continue;
+      assert.equal(p.offense,book);
+      assert.equal(p.scheme,scheme);
+      sampleHalfCourt(g,stats);
+      if (book==='five_out' && p.phaseIndex<=2) {
+        frames++;
+        paint+=p.attack.filter(a=>a.x*p.dir>=8 && a.x*p.dir<=12.6 && Math.abs(a.z)<2.4).length;
+      }
+      if (book==='iso_clutch' && p.phaseIndex>=2) {
+        for (const a of p.attack) if (a.slot!==p.ace) assert.ok(a.z*p.weak<=-2);
+      }
+      if (book==='horns_pnr' && p.kickout && p.age===p.releaseAt-1 &&
+          p.shooter.slot===(p.weak<0?2:1) && p.spot.z*p.weak===-6.75) {
+        assert.equal(p.carrier,p.shooter.slot);
+        skips++;
+      }
+    }
+    verifySpacing(stats,book+' vs '+scheme);
+    if (book==='horns_pnr' && scheme==='man_to_man') assert.ok(skips>0);
+    if (book==='five_out') assert.ok(frames>1000 && paint/frames<0.25);
+    g.dispose();
+  }
+});
+
+test('set plays show roll and pop, shell help, drop, switches, a Chin cut and four-man clear-out',()=>{
+  for (const book of playbooks) for (const scheme of defenses) {
+    const g=game(64);
+    g.activeTactics.home.offensePlay=book;
+    g.activeTactics.away.defenseScheme=scheme;
+    g.begin('home');
+    const p=g.play, {attack,defense,dir,weak}=p;
+    p.turnover=p.reach=false;
+    p.next=p.releaseAt;
+    assert.equal(p.setupAt,Math.floor(p.releaseAt*0.42));
+    assert.equal(p.screenAt,Math.floor(p.releaseAt*0.63));
+    assert.equal(p.readAt,Math.floor(p.releaseAt*0.81));
+    assert.equal(p.passes[0].start,Math.floor(p.releaseAt*0.16));
+    if (scheme==='zone_23') assert.equal(p.passes[1].start,Math.floor(p.releaseAt*0.33));
+    while (p.age<p.releaseAt-1) {
+      g.advance();
+      assert.equal(g.play,p);
+      if (p.phaseIndex<2) continue;
+      if (book==='iso_clutch') {
+        for (const a of attack) if (a.slot!==p.ace) assert.ok(a.z*weak<=-2);
+      }
+      if (p.age!==p.readAt-1) continue;
+      if (book==='horns_pnr' && (scheme==='man_to_man' || scheme==='box_one')) {
+        const big=defense[p.screenSlot], pick=attack[p.screenSlot];
+        assert.equal(big.defRole,'drop');
+        assert.ok((big.x-pick.x)*dir>1.4 && Math.abs(big.z)<Math.abs(pick.z));
+      }
+      if (book==='iso_clutch' && scheme==='man_to_man') {
+        const mark=attack[2], help=defense[2];
+        assert.equal(help.defRole,'help_shell');
+        assert.ok(Math.abs(help.z)<Math.abs(mark.z)*0.8 && (help.x-mark.x)*dir>0.4);
+      }
+      if (book==='princeton') {
+        assert.equal(attack[4].action,'post_up');
+        assert.ok(Math.abs(attack[4].x*dir-7.6)<0.3 && Math.abs(attack[4].z)<0.3);
+        assert.ok(attack[2].x*dir>8.5 && attack[2].z>-2.5);
+      }
+      if (book==='five_out') {
+        assert.equal(attack[p.handler].hasBall,true);
+        if (scheme==='box_one') assert.equal(defense[p.lockSlot].defRole,'chaser');
+        if (scheme==='zone_23') assert.equal(defense.filter(d=>d.defRole==='on_ball').length,1);
+      }
+      if (book!=='iso_clutch' && scheme==='switch_all') assert.ok(p.switched);
+    }
+    if (book==='horns_pnr') {
+      const pop=attack[7-p.screenSlot];
+      assert.ok(attack[p.screenSlot].x*dir>=9.5);
+      assert.ok(pop.x*dir<=8.2 && pop.z*weak<-3.5);
+    }
+    g.dispose();
+  }
 });
 
 test('playbooks use a high post, an ace isolation, weak-side screens and an extra zone reversal',()=>{
@@ -1046,8 +1258,8 @@ test('scoring counts ties across changes of leader, bench, second chances and tu
 });
 
 test('late regulation and OT snapshots stay compact in JSON and compressed WebSocket frames',()=>{
-  const g=game(24);
-  const fast=game(24);
+  const g=game(overtimeSeed);
+  const fast=game(overtimeSeed);
   const start=performance.now();
   fast.simToEnd();
   const elapsed=performance.now()-start;

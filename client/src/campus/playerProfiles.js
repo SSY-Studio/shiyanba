@@ -1024,39 +1024,45 @@ export function makeFoldCanvas() {
 
 function printNumber(ctx, text, x, y, size, trim, back) {
   const layer = document.createElement('canvas');
-  layer.width = 208;
+  layer.width = 224;
   layer.height = size + 26;
   const pen = layer.getContext('2d');
-  const type = (c, dx, dy, outline) => {
+  const outline = new THREE.Color(trim).getHSL({}, THREE.SRGBColorSpace).l < 0.48 ? PAPER : INK;
+  const type = (c, dx, dy, color, stroke) => {
     c.save();
-    c.translate(99 + dx, size + dy);
+    c.translate(104 + dx, size + dy);
     c.transform(1, 0, -0.12, 1, 0, 0);
     c.font = '900 ' + size + 'px "Barlow Condensed",Impact,sans-serif';
     c.textAlign = 'center';
     c.lineJoin = 'round';
-    if (outline) {
+    if (stroke) {
       c.lineWidth = 10;
-      c.strokeStyle = new THREE.Color(trim).getHSL({}, THREE.SRGBColorSpace).l < 0.48 ? PAPER : INK;
+      c.strokeStyle = stroke;
       c.strokeText(text, 0, 0, 156);
     }
-    c.fillStyle = trim;
+    c.fillStyle = color;
     c.fillText(text, 0, 0, 156);
     c.restore();
   };
-  type(pen, 0, 0, false);
+  // Mask the dots with just the glyph fill, keeping the keyline clean.
+  type(pen, 0, 0, trim);
   if (back) {
     pen.globalCompositeOperation = 'source-atop';
-    pen.fillStyle = '#b29787';
+    pen.fillStyle = outline;
+    pen.globalAlpha = 0.27;
+    pen.beginPath();
     for (let j = 0; j < 12; j++)
       for (let i = 0; i < 35; i++) {
-        pen.beginPath();
-        pen.arc(6 * i + (j % 2) * 3, size - 61 + j * 6, 0.4 + 0.155 * j, 0, 7);
-        pen.fill();
+        const cx = 6 * i + (j % 2) * 3, cy = size - 61 + j * 6, radius = 0.4 + 0.155 * j;
+        pen.moveTo(cx + radius, cy);
+        pen.arc(cx, cy, radius, 0, Math.PI * 2);
       }
+    pen.fill();
   }
   ctx.save();
   ctx.translate(x - 104, y - size);
-  type(ctx, 4, 5, true);
+  type(ctx, 4, 5, INK, INK);
+  type(ctx, 0, 0, trim, outline);
   ctx.drawImage(layer, 0, 0);
   ctx.restore();
 }
@@ -1089,6 +1095,16 @@ export function paintKitAtlas(f, player, fold) {
   const fill = (color) => {
     ctx.fillStyle = color;
     ctx.fill();
+  };
+  const rib = (width) => {
+    fill(f.skin);
+    stripe(INK, width + 8);
+    stripe(edge, width);
+    ctx.save();
+    ctx.setLineDash([1.5, 4.5]);
+    ctx.globalAlpha = 0.38;
+    stripe(INK, width - 1);
+    ctx.restore();
   };
   // Torso UVs are centred on 256 / 768. Each leg wraps once around a 512px panel.
   function panel(x, y, h, shorts, back = false) {
@@ -1140,18 +1156,31 @@ export function paintKitAtlas(f, player, fold) {
     for (const s of [-1, 1]) {
       ctx.save();
       ctx.scale(s, 1);
-      rect(INK, 94, 216, 19, 276);
-      rect(trim, 98, 215, 9, 278);
+      rect(INK, 93, 210, 21, 285);
+      rect(edge, 96, 210, 14, 285);
+      rect(INK, 89, 220, 1.5, 272);
+      ctx.globalAlpha = 0.55;
+      for (let y = 224; y < 485; y += 8) rect(PAPER, 91, y, 1, 4);
+      ctx.globalAlpha = 0.22;
+      ctx.beginPath();
+      ctx.moveTo(80, 168);
+      ctx.lineTo(145, 235);
+      ctx.lineTo(93, 286);
+      fill(INK);
+      ctx.globalAlpha = 1;
       ctx.beginPath();
       ctx.moveTo(108, 0);
       ctx.bezierCurveTo(103, 85, 72, 164, 121, 225);
       ctx.lineTo(256, 292);
       ctx.lineTo(256, 0);
-      fill(f.skin);
-      stripe(INK, 12);
-      stripe(edge, 6);
+      rib(8);
       ctx.restore();
     }
+    ctx.globalAlpha = 0.24;
+    rect(INK, -144, 470, 288, 26);
+    ctx.globalAlpha = 1;
+    rect(INK, -144, 476, 288, 2);
+    rect(INK, -144, 485, 288, 3);
     ctx.beginPath();
     ctx.moveTo(-67, 0);
     if (back) ctx.quadraticCurveTo(0, 147, 67, 0);
@@ -1161,13 +1190,11 @@ export function paintKitAtlas(f, player, fold) {
       ctx.lineTo(46, 63);
       ctx.lineTo(67, 0);
     }
-    fill(f.skin);
-    stripe(INK, 15);
-    stripe(edge, 8);
+    rib(10);
     ctx.textAlign = 'center';
     ctx.font = '900 34px "Smiley Sans","Microsoft YaHei",sans-serif';
     const mark = back ? player.name || f.name : player.wordmark || f.wordmark;
-    ctx.lineWidth = 6;
+    ctx.lineWidth = 7;
     ctx.strokeStyle = INK;
     ctx.fillStyle = PAPER;
     const y = back ? 137 : 176;
@@ -1176,37 +1203,108 @@ export function paintKitAtlas(f, player, fold) {
     printNumber(ctx, String(player.jerseyNum ?? f.jerseyNum), 0, back ? 353 : 333, back ? 205 : 168, kit.number, back);
     ctx.restore();
   }
-  rect(INK, 148, 512, 46, 287);
-  rect(trim, 155, 512, 32, 287);
-  rect(team, 166, 512, 10, 287);
-  for (const y of [526, 767]) {
-    rect(INK, 0, y, 512, 21);
-    rect(edge, 0, y + 5, 512, 10);
-  }
+  // The cylindrical wrap puts the outside of both thighs at x = 171.
+  rect(INK, 146, 512, 50, 286);
+  rect(edge, 151, 512, 40, 286);
+  rect(INK, 163, 512, 16, 286);
+  rect(team, 166, 512, 10, 286);
+  rect(INK, 0, 512, 512, 39);
+  rect(team, 0, 517, 512, 29);
+  for (const y of [522, 539]) rect(INK, 0, y, 512, 2);
+  rect(edge, 0, 528, 512, 6);
+  rect(INK, 0, 758, 512, 40);
+  rect(edge, 0, 763, 512, 14);
+  rect(kit.shorts || team, 0, 780, 512, 12);
+  rect(trim, 0, 783, 512, 5);
+
   rect(kit.socks, 512, 512, 512, 512);
   ctx.globalAlpha = 0.15;
   for (let i = 516; i < 1024; i += 12) rect('#e7d9c2', i, 512, 3, 512);
   ctx.globalAlpha = 1;
-  rect(INK, 512, 532, 512, 16);
-  rect(team, 512, 559, 512, 26);
-  rect(team, 512, 593, 512, 8);
-  rect(shoe.base, 0, 798, 512, 165);
-  rect(shoe.collar, 0, 798, 512, 80);
+  rect(INK, 512, 521, 512, 5);
+  rect(INK, 512, 539, 512, 34);
+  rect(team, 512, 544, 512, 24);
+  rect(INK, 512, 582, 512, 17);
+  rect(edge, 512, 586, 512, 9);
+
+  // Side projection of the high-top. The toe only occupies the lowest 28 px.
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(0, 837);
-  ctx.lineTo(220, 917);
-  ctx.lineTo(405, 881);
-  ctx.lineTo(218, 939);
-  ctx.lineTo(0, 905);
+  ctx.rect(0, 798, 512, 165);
+  ctx.clip();
+  ctx.lineJoin = ctx.lineCap = 'round';
+  rect(shoe.base, 0, 798, 512, 165);
+  ctx.beginPath();
+  ctx.moveTo(0, 798);
+  ctx.lineTo(229, 798);
+  ctx.lineTo(196, 843);
+  ctx.quadraticCurveTo(120, 874, 0, 853);
+  fill(shoe.collar);
+  stripe(INK, 6);
+  ctx.beginPath();
+  ctx.moveTo(4, 824);
+  ctx.quadraticCurveTo(112, 844, 212, 819);
+  stripe(INK, 13);
+  stripe(shoe.accent, 6);
+  rect(INK, 46, 800, 27, 70);
+  rect(shoe.accent, 51, 801, 17, 62);
+  rect(INK, 51, 843, 17, 4);
+
+  ctx.beginPath();
+  ctx.moveTo(12, 887);
+  ctx.lineTo(100, 875);
+  ctx.quadraticCurveTo(157, 903, 172, 934);
+  ctx.lineTo(277, 942);
+  ctx.lineTo(361, 913);
+  ctx.lineTo(512, 932);
+  ctx.lineTo(512, 951);
+  ctx.lineTo(0, 951);
+  ctx.closePath();
+  fill(shoe.collar);
+  stripe(INK, 5);
+  ctx.beginPath();
+  ctx.moveTo(35, 859);
+  ctx.lineTo(201, 912);
+  ctx.lineTo(274, 909);
+  ctx.lineTo(191, 931);
+  ctx.lineTo(77, 910);
+  ctx.closePath();
   fill(shoe.accent);
-  rect(INK, 0, 935, 512, 28);
-  rect(shoe.sole, 0, 939, 512, 19);
-  for (let i = 0; i < 5; i++) {
+  stripe(INK, 5);
+
+  // The eyestay follows the actual ankle-to-vamp contour of player.glb.
+  for (let i = 0; i < 6; i++) {
+    const x = 162 + i * 31, y = 863 + 18 * i - 1.1 * i * i;
     ctx.beginPath();
-    ctx.moveTo(224 + i * 26, 859 + i * 9);
-    ctx.lineTo(208 + i * 26, 897 + i * 7);
-    stripe(shoe.lace, 10);
+    ctx.arc(x, y, 8, 0, Math.PI * 2);
+    fill(INK);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 23, y - 27 + i * 2);
+    stripe(INK, 10);
+    stripe(shoe.lace, 5);
   }
+  ctx.beginPath();
+  ctx.moveTo(363, 950);
+  ctx.quadraticCurveTo(400, 917, 512, 938);
+  ctx.lineTo(512, 953);
+  fill(shoe.accent);
+  stripe(INK, 5);
+
+  // Mudguard, foam and rubber share one edge right around the toe bumper.
+  ctx.beginPath();
+  ctx.moveTo(0, 932);
+  ctx.quadraticCurveTo(120, 930, 245, 940);
+  ctx.quadraticCurveTo(356, 945, 512, 941);
+  ctx.lineTo(512, 963);
+  ctx.lineTo(0, 963);
+  fill(shoe.sole);
+  stripe(INK, 5);
+  rect(INK, 46, 938, 106, 12);
+  rect(shoe.accent, 50, 941, 98, 6);
+  rect(INK, 0, 952, 512, 11);
+  for (let x = 14; x < 512; x += 24) rect(shoe.base, x, 953, 5, 4);
+  ctx.restore();
   rect(f.skin, 0, 963, 512, 61);
   if (f.tattoo) {
     rect('#443944', 12, 963, 9, 61);

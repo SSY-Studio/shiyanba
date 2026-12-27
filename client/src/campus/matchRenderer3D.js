@@ -94,7 +94,7 @@ function buildPool(initialSnapshot) {
   const sphere = new T.SphereGeometry(.121,24,16);
   const ball = add(sphere,new T.MeshToonMaterial({ gradientMap, map:texture(true) }));
   ball.add(new T.Mesh(sphere,sticker(ink,.014)));
-  const shadow = add(flat(new T.CircleGeometry(.16,20)),basic(ink));
+  const shadow = add(flat(new T.CircleGeometry(.16,20)),basic(ink,{ transparent:true, depthWrite:false }));
   const floor = { polygonOffset:true, polygonOffsetFactor:-3, polygonOffsetUnits:-8 };
   const decal = g => add(flat(g),basic(gold,floor));
   const dash = ring(.6,.062,64);
@@ -110,11 +110,14 @@ function buildPool(initialSnapshot) {
     const r = i%2 ? .26:i%4 ? .67:1;
     star[i?'lineTo':'moveTo'](r*cos(i*PI/12),r*sin(i*PI/12));
   }
-  const spikes = new T.ShapeGeometry(star), wave = ring(.82,.047);
-  const impacts = Array.from({length:4},()=>{
-    const o = add(wave,basic(gold,{ transparent:true,depthWrite:false }));
-    o.add(new T.Mesh(spikes,o.material));
-    return o;
+  const impacts = Array.from({length:4},()=>({
+    visible:false, position:new T.Vector3(), color:new T.Color(),
+  }));
+  // One RGBA per hit, shared by its expanding ring and collapsing star.
+  const hitColors = new T.InstancedBufferAttribute(new Float32Array(impacts.length*4),4);
+  const bursts = [ring(.82,.047),new T.ShapeGeometry(star)].map(g=>{
+    g.setAttribute('color',hitColors);
+    return add(g,basic(0xffffff,{ vertexColors:true,transparent:true,depthWrite:false }),impacts.length);
   });
   const slips = add(new T.PlaneGeometry(.086,.145),basic(paper,{map:texture(false),side:T.DoubleSide}),88);
   slips.setColorAt(0,color);
@@ -123,7 +126,7 @@ function buildPool(initialSnapshot) {
   liveCamera.ball = liveBall;
   const p = { renderer,scene,camera,arena,pipe,rigs,speedlines,ball,shadow,target,pick,lane,hoops,bases,
     director,liveCamera,liveBall,
-    ripple,impacts,slips,focus:new T.Vector3(),from:new T.Vector3(),to:new T.Vector3() };
+    ripple,impacts,bursts,hitColors,slips,focus:new T.Vector3(),from:new T.Vector3(),to:new T.Vector3() };
   p.lost = e => {
     e.preventDefault();
     const owner = p.owner, snap = owner?.snap;
@@ -157,6 +160,7 @@ function clear(p) {
   p.director.skip();
   p.slips.visible = p.target.visible = p.ripple.visible = p.lane.visible = p.pick.visible = false;
   for (const o of p.impacts) o.visible = false;
+  for (const batch of p.bursts) batch.visible = false;
   p.speedlines.update(2);
   p.arena.triggerNetSwish(A,0);
   p.pipe.clear();
@@ -205,6 +209,8 @@ export class MatchRenderer3D {
     this.players = rigs.players;
     for (const player of this.players) player.reset();
     this.carrier = this.players[0];
+    this.dribbleOffset = new T.Vector3();
+    this.switchFrom = new T.Vector3();
     this.ball = { state:'dribble', x:-4,z:0 };
     this.phase = this.time = this.punch = this.shake = this.hit = this.hold = 0;
     this.sign = this.speed = 1;
@@ -276,6 +282,7 @@ export class MatchRenderer3D {
     for (const player of this.players) player.resetMotion();
     this.prevSnap = null;
     const v = this.venue = this.p.arena.getVenue(id), b = this.ball;
+    this.dribbleId = null;
     this.venueId = v.id;
     world(v,b.x,b.y??1,b.z,this.p.ball.position);
     this.p.liveBall.copy(this.p.ball.position);
@@ -324,6 +331,7 @@ export class MatchRenderer3D {
     else if (b.carrierId!=null) this.carrier = this.find(b.carrierId);
     for (const c of s.contacts || []) this.triggerContactVfx(c);
     this.ball = b;
+    if (b.state!=='dribble') this.dribbleId = null;
     this.travel = 0;
     if (b.state==='dribble' && b.progress!=null) this.phase = b.progress;
     this.arc = b.state===prev.state ? 4*(b.arcHeight||0)*((b.progress||0)-(prev.progress||0))**2 : 0;
@@ -409,8 +417,7 @@ export class MatchRenderer3D {
     o.visible = true;
     o.startedAt = performance.now();
     o.power = f;
-    o.material.opacity = 1;
-    o.material.color.setHex(tones[c.kind]??0xf2452b);
+    o.color.setHex(tones[c.kind]??0xf2452b);
     world(this.venue,c.x,c.y??1.15,c.z,o.position);
     const a = this.find(c.actorId), b = this.find(c.targetId);
     const dx = (b?.x??c.x)-(a?.x??c.x), dz = (b?.z??c.z)-(a?.z??c.z);
@@ -452,7 +459,7 @@ export class MatchRenderer3D {
   }
 
   effects(dt) {
-    const { impacts,ripple,slips,pick,target,speedlines,camera } = this.p;
+    const { impacts,bursts,hitColors,ripple,slips,pick,target,speedlines,camera } = this.p;
     speedlines.update(dt);
     pick.scale.setScalar(1+.045*sin(this.time*8));
     target.rotation.y = this.time;
@@ -460,18 +467,32 @@ export class MatchRenderer3D {
       ripple.visible = (ripple.age+=dt)<.48;
       ripple.scale.setScalar(.23+2.2*ripple.age);
     }
+    const now = performance.now();
+    let count = 0;
     for (const o of impacts) {
       if (!o.visible) continue;
       // Age from contact time, since a throttled frame can span several hits.
-      const age = (performance.now()-o.startedAt)/1000;
+      const age = (now-o.startedAt)/1000;
       if (age>=.42) {
         o.visible = false;
         continue;
       }
-      o.material.opacity = Math.exp(-10*age);
-      o.quaternion.copy(camera.quaternion);
-      o.scale.setScalar((.35+age*3)*o.power);
-      o.children[0].scale.setScalar(max(0,1.76-6.6*age));
+      hitColors.setXYZW(count,o.color.r,o.color.g,o.color.b,Math.exp(-10*age));
+      stamp.position.copy(o.position);
+      stamp.quaternion.copy(camera.quaternion);
+      stamp.scale.setScalar((.35+age*3)*o.power);
+      stamp.updateMatrix();
+      bursts[0].setMatrixAt(count,stamp.matrix);
+      stamp.scale.multiplyScalar(max(0,1.76-6.6*age));
+      stamp.updateMatrix();
+      bursts[1].setMatrixAt(count,stamp.matrix);
+      count++;
+    }
+    if (count) hitColors.needsUpdate = true;
+    for (const batch of bursts) {
+      batch.visible = count>0;
+      batch.count = count;
+      if (count) batch.instanceMatrix.needsUpdate = true;
     }
     if (!slips.visible) return;
     const t = slips.age += dt;
@@ -494,6 +515,7 @@ export class MatchRenderer3D {
     const phase = abs(cos(PI*(this.phase+=dt*2.5)));
     rigs.update(dt,this.time,v,sun,pos,phase,this.prevSnap,this.snap,this.snapElapsed,cinemaDt);
     this.snapElapsed += dt/max(1,this.speed);
+    if (controlled || this.hold>0 || !c || this.ball.state!=='dribble') this.dribbleId = null;
     if (controlled) {
       // Keep the live endpoint independent of the director's hand and rim path.
       this.p.liveBall.copy(to);
@@ -502,7 +524,23 @@ export class MatchRenderer3D {
       pos.copy(ripple.position);
     } else if (c && this.ball.state==='dribble') {
       c.getHandWorldPos(c.ballHand,A);
-      pos.copy(A);
+      // Interpolate in the moving carrier's frame, keeping the real bounce height.
+      if (this.dribbleId!==c.playerId) {
+        this.dribbleId = c.playerId;
+        this.switchTime = .09;
+      } else if (this.dribbleHand!==c.ballHand) {
+        this.switchFrom.copy(this.dribbleOffset);
+        this.switchTime = 0;
+      }
+      this.dribbleHand = c.ballHand;
+      this.dribbleOffset.subVectors(A,c.root.position);
+      if (this.switchTime<.09) {
+        this.switchTime += dt;
+        const u = T.MathUtils.smoothstep(this.switchTime,0,.09);
+        this.dribbleOffset.lerp(this.switchFrom,1-u);
+      }
+      pos.copy(c.root.position).add(this.dribbleOffset);
+      pos.y = A.y;
       if (c.action!=='jump_shot' && c.action!=='dunk') pos.y = floor + max(0,A.y-floor)*phase;
     } else {
       const u = min(1,this.travel+=dt*15/max(1,this.speed));
@@ -512,9 +550,10 @@ export class MatchRenderer3D {
     if (!controlled) this.p.liveBall.copy(pos);
     ball.rotation.x += dt*9;
     ball.rotation.z += dt*4;
-    const h = pos.y-floor;
+    const h = max(0,pos.y-floor), air = clamp(h/4.8,0,1);
     shadow.position.set(pos.x-h*.19*sun.x,v.floorY+.023,pos.z-h*.19*sun.z);
-    shadow.scale.setScalar(1+h*.14);
+    shadow.scale.setScalar(1-.32*air);
+    shadow.material.opacity = .82-.50*air;
   }
 
   restoreCamera() {

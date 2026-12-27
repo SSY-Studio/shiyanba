@@ -4,22 +4,29 @@ import { resolveCollisions, steerPlayer } from './physics.js';
 
 const { hoopOffsetFromCenter:rim, rimHeight } = COURT_SIM;
 const formations = {
-  horns_pnr:[[4.8,0],[11.6,-6.85],[11.6,6.85],[7.8,-2.4],[7.8,2.4]],
-  five_out:[[4.6,0],[6.8,-5.4],[6.8,5.4],[11.9,-6.85],[11.9,6.85]],
-  princeton:[[6.1,-4.8],[6.1,4.8],[11.4,-6.6],[10.7,5.8],[7.6,0]],
-  iso_clutch:[[6.8,3.4],[11.9,-6.85],[7.2,-5.8],[4.2,-3.5],[12.2,6.85]],
+  horns_pnr:[[4.6,0],[11.8,-6.75],[11.8,6.75],[7.8,-2.5],[7.8,2.5]],
+  five_out:[[4.5,0],[7.2,-5.8],[7.2,5.8],[11.9,-6.8],[11.9,6.8]],
+  princeton:[[5.6,4.6],[10.8,6.5],[5.6,-4.6],[10.8,-6.5],[7.6,0]],
+  iso_clutch:[[6.6,4.4],[11.9,-6.8],[7.4,-5.9],[4.3,-2.4],[11.6,-2.2]],
 };
 const labels = {
   horns_pnr:['双塔跟进','牛角落位','牛角双掩护','借挡拆顺下'],
-  five_out:['提速推进','五外拉开','底角外弹掩护','转移到弱侧'],
-  princeton:['双翼推进','高位策应','弱侧下掩护','反跑切后门'],
+  five_out:['提速推进','五外拉开','传切 · 弱侧掩护','外弹补位'],
+  princeton:['双翼推进','高位策应','背掩护 · 切后门','顺下或外弹'],
   iso_clutch:['推进找王牌','四人拉空','强侧变向','单挑攻筐'],
 };
-const zone = [[7,-2.2],[7,2.2],[10.8,-4.4],[10.8,4.4],[11.2,0]];
-const box = [[7.4,-3],[7.4,3],[10.7,-3.5],[10.7,3.5]];
+const zone = [[6.4,-2.5],[6.4,2.5],[10.4,-4.6],[10.4,4.6],[11,0]];
+const box = [[7,-3.1],[7,3.1],[10.6,-3.4],[10.6,3.4]];
+const outlets = [[8,-4.6],[8,4.6],[10.6,2.2],[10.6,-2.2],[11.4,0]];
+const crash = [[4.8,-2.8],[5.2,2.8],[11,0],[10.3,-1.6],[10.3,1.6]];
 const mix = (a,b,t) => a+(b-a)*t;
-const round = n => Math.round(n*1000)/1000;
 const squareDistance = (a,b) => (a.x-b.x)**2 + (a.z-b.z)**2;
+
+// Normalize -0 at the center line so the shot chart survives a JSON round trip.
+export function coord(n) {
+  const mm=Math.round(n*1000);
+  return mm===0?0:mm/1000;
+}
 
 export function shotLocation(rand,dir,analysis) {
   const roll = rand(), side = rand()<0.5 ? -1:1;
@@ -35,7 +42,7 @@ export function shotLocation(rand,dir,analysis) {
 }
 
 export function releaseSpot(a,dir) {
-  const x=round(a.x), z=round(a.z), dx=Math.abs(x-dir*rim);
+  const x=coord(a.x), z=coord(a.z), dx=Math.abs(x-dir*rim);
   const d2=dx*dx+z*z;
   const three=Math.abs(z)>=COURT_SIM.cornerThreeZ ? dx<=2.99 : d2>=COURT_SIM.threePointRadius**2;
   const zone=three ? (Math.abs(z)>=COURT_SIM.cornerThreeZ?'corner':'three')
@@ -61,14 +68,19 @@ function schedulePass(p,slot,start) {
 // its own release point, receiver and catch time, even on a zone reversal.
 export function planMovement(g) {
   const p=g.play, {attack,defense}=p;
-  p.handler=p.offense==='iso_clutch'?p.ace:p.offense==='princeton'?4:0;
+  p.handler=p.offense==='iso_clutch'?p.ace:p.offense==='princeton'?4:
+    p.offense==='five_out'?(p.weak<0?2:1):0;
   p.screenSlot=p.offense==='iso_clutch'?-1:p.offense==='princeton'?3:p.weak<0?3:4;
   p.cutSlot=p.offense==='princeton'?2:p.offense==='five_out'?(p.weak<0?1:2):p.handler;
   p.screenTarget=defense[p.cutSlot];
   p.carrier=p.outlet && p.outlet.slot<5?p.outlet.slot:0;
-  p.setupAt=Math.floor(p.releaseAt*0.35);
-  p.screenAt=Math.floor(p.releaseAt*0.58);
-  p.readAt=Math.floor(p.releaseAt*0.79);
+  p.setupAt=Math.floor(p.releaseAt*0.42);
+  p.screenAt=Math.floor(p.releaseAt*0.63);
+  p.readAt=Math.floor(p.releaseAt*0.81);
+  for (let i=0;i<5;i++) {
+    attack[i].defRole=null;
+    defense[i].defRole='transition';
+  }
   for (let i=0;i<10;i++) {
     const a=g.bodies[i];
     a.boxoutWins=0;
@@ -80,16 +92,18 @@ export function planMovement(g) {
   // the ball. Wait for his feet to settle before launching the outlet.
   const readyAt=p.age+attack[p.carrier].staggerTicks+1;
   if (p.fast || p.quick) {
-    if (p.releaseAt>8 && readyAt<=p.releaseAt-5) schedulePass(p,p.shooter.slot,Math.max(readyAt,Math.floor(p.releaseAt*0.4)));
+    if (p.releaseAt>8 && readyAt<=p.releaseAt-5) schedulePass(p,p.shooter.slot,Math.max(readyAt,Math.min(19,Math.floor(p.releaseAt*0.4))));
     else p.carrier=p.shooter.slot;
   } else {
-    const first=p.carrier!==1 && p.handler!==1 ? 1 : p.carrier!==2 && p.handler!==2 ? 2 : 3;
-    schedulePass(p,first,Math.max(readyAt,Math.floor(p.releaseAt*0.17)));
-    if (p.scheme==='zone_23') {
-      const reverse=first!==2 && p.handler!==2?2:first!==1 && p.handler!==1?1:3;
-      schedulePass(p,reverse,Math.floor(p.releaseAt*0.32));
+    const five=p.offense==='five_out';
+    const first=five && p.carrier!==0 && p.scheme!=='zone_23'?0:
+      p.carrier!==1 && p.handler!==1?1:p.carrier!==2 && p.handler!==2?2:3;
+    schedulePass(p,first,Math.max(readyAt,Math.min(19,Math.floor(p.releaseAt*0.16))));
+    if (p.scheme==='zone_23' || (five && first!==0)) {
+      const reverse=five?0:first!==2 && p.handler!==2?2:first!==1 && p.handler!==1?1:3;
+      schedulePass(p,reverse,Math.floor(p.releaseAt*0.33));
     }
-    schedulePass(p,p.handler,Math.floor(p.releaseAt*0.46));
+    schedulePass(p,p.handler,Math.floor(p.releaseAt*0.48));
     schedulePass(p,p.shooter.slot,p.releaseAt-8);
   }
   p.passer=attack[p.carrier];
@@ -118,157 +132,474 @@ function advancePass(p) {
 }
 
 function readHelp(p) {
-  const contact=p.driveContact;
-  if (p.read || p.pass || p.fast || p.quick || p.age<p.readAt || p.age>p.releaseAt-5) return;
-  const carrier=p.attack[p.carrier];
+  if (p.read || p.pass || p.fast || p.quick || p.age<p.readAt || p.age>p.releaseAt-5 || p.passCount>=4) return;
+  const carrier=p.attack[p.carrier], contact=p.driveContact;
   let help=0;
   for (let i=0;i<5;i++) if (squareDistance(p.defense[i],carrier)<2.4**2) help++;
-  if (contact?.attacker!==carrier && help<2) return;
+  const horns=p.offense==='horns_pnr', iso=p.offense==='iso_clutch';
+  const weakCorner=horns?p.attack[p.weak<0?2:1]:null;
+  const tagged=horns && p.scheme==='man_to_man' && carrier.slot===0 && p.age>p.readAt &&
+    p.defense[weakCorner.slot].z*p.weak>-3 && p.attack[p.screenSlot].x*p.dir>6;
+  // Read the low man stepping across the lane before the drive makes contact.
+  const lowMan=iso?p.defense[p.ace===4?0:4]:null;
+  const stunt=iso && !p.three && carrier.slot===p.ace && carrier.x*p.dir>=7 &&
+    (lowMan.x-carrier.x)*p.dir>0 && lowMan.z*p.weak>-0.9 && squareDistance(lowMan,carrier)<3.2**2;
+  // A post entry or a rub against the screener's man isn't a double team.
+  if (!tagged && !stunt && (help<2 || carrier.action==='post_up' || contact?.attacker!==carrier)) return;
   p.read=true;
-  if (contact && contact.edge>12 && help<2) return;
-  if (p.passCount>=4) return;
-  let corner=null, best=1.8**2;
+  if (!tagged && !stunt && contact.edge>12) return;
+  let receiver=null, best=1.8**2;
   for (let i=0;i<5;i++) {
     const wing=p.attack[i];
-    if (wing===carrier || Math.abs(wing.z)<5 || wing.x*p.dir<7) continue;
+    if (wing===carrier || wing.x*p.dir<7 || (tagged && wing!==weakCorner)) continue;
+    if (iso) {
+      const role=isoRole(p,i);
+      if (role!==1 && role!==4) continue;
+    } else if (Math.abs(wing.z)<5 || wing.x*p.dir<9.5) continue;
     const gap=squareDistance(wing,nearestDefender(wing,p.defense));
-    if (gap>best) { corner=wing; best=gap; }
+    if (gap>best) { receiver=wing; best=gap; }
   }
-  if (!corner) return;
+  if (!receiver) return;
   p.kickout=true;
-  p.shooter=corner;
-  p.defender=nearestDefender(corner,p.defense);
-  p.spot={x:11.8*p.dir,z:corner.z<0?-6.85:6.85,zone:'corner'};
-  p.three=true;
+  p.shooter=receiver;
+  p.defender=nearestDefender(receiver,p.defense);
+  const dump=iso && isoRole(p,receiver.slot)===4;
+  const side=iso || tagged?-p.weak:receiver.z<0?-1:1;
+  p.spot={x:(dump?11.6:iso?11.9:11.8)*p.dir,z:side*(dump?2.2:horns?6.75:6.8),zone:dump?'paint':'corner'};
+  p.three=!dump;
   p.dunk=false;
   p.passes.length=p.passIndex;
-  schedulePass(p,corner.slot,Math.max(p.age,p.releaseAt-8));
+  schedulePass(p,receiver.slot,Math.max(p.age,p.releaseAt-8));
+}
+
+function isoRole(p,i) {
+  return i===p.ace?0:i===0?p.ace:i;
+}
+
+// Targets use attacking coordinates. A short look-ahead opens the lanes now,
+// instead of aiming diagonally at the far baseline from the other end.
+function offenseTarget(p,i) {
+  const a=p.attack[i], stage=p.phaseIndex, s=p.weak, dir=p.dir;
+  const iso=p.offense==='iso_clutch', role=iso?isoRole(p,i):i;
+  const anchor=formations[p.offense][role];
+  let x=anchor[0], z=iso?anchor[1]*s:anchor[1];
+  if (stage===0 && !p.quick) {
+    if (iso) {
+      // The far corner and dunker run ahead of the opposite wing and
+      // safety. Don't send four runners down two identical tracks.
+      if (role===2 || role===3) {
+        const lead=role===2?1:4;
+        const runner=p.attack[lead===p.ace?0:lead];
+        x=Math.min(x,Math.max(a.x*dir,runner.x*dir-3.6));
+        z=-s*(role===2?4.7:p.scheme==='full_press'?3.2:2.4);
+      } else if (role===4 && p.scheme!=='full_press') z=-s*3.2;
+    } else {
+      if (i===0) z=a.x*dir<=2?0.4*s:z;
+      else if (i<3) z=z<0?-6.5:6.5;
+      else if (i===3) z=(z<0?-1:1)*(a.x*dir<-2?1.8:3.2);
+      else if (p.attack[0].x*dir<=2) {
+        x=Math.max(a.x*dir,p.attack[0].x*dir-3.5);
+        z=1.8;
+      } else if (p.offense==='five_out' && a.x*dir<6.8) z=2.8;
+    }
+    if (p.fast && a===p.shooter) { x=p.spot.x*dir; z=p.spot.z; }
+    x=Math.min(x,a.x*dir+(!iso && (i===1 || i===2)?1.5:3.5));
+  } else if (p.fast || p.quick) {
+    if (a===p.shooter) { x=p.spot.x*dir; z=p.spot.z; }
+    else if (p.oreb && i<2) { x=crash[i][0]; z=crash[i][1]; }
+    else if (i>=3) { x=10.5; z=i===3?-3:3; }
+  } else if (iso && (role===3 || role===4) && x-a.x*dir>1.8) {
+    // Take the outside shoulder of pressure before settling into the
+    // weak-side safety and dunker spots. Don't drift back through the lane.
+    z=-s*(role===4?3.4:2.9);
+  } else if (stage===1 && (i===1 || i===2) && !iso && x-a.x*dir>2) {
+    z=Math.sign(z)*6.85;
+  } else if (stage===1 && p.offense==='five_out' && i>=3 && a.x*dir<6.8) {
+    // Clear the inside shoulder of the wing before flaring to the corner.
+    z=i===3?-3.4:3.4;
+  } else if (stage>=2) {
+    const screen=stage===2;
+    if (p.offense==='horns_pnr') {
+      if (i===p.screenSlot) {
+        x=screen?5.8:11.3;
+        z=s*(screen?1.15:0.6);
+      } else if (i>=3) {
+        x=screen?6.5:6.2;
+        z=-s*(screen?3.8:4.2);
+      } else if (i===0) {
+        x=screen?6.4:8.8;
+        z=s*(screen?2.2:2.4);
+        if (!screen && a===p.shooter) { x=p.spot.x*dir; z=p.spot.z; }
+      }
+    } else if (p.offense==='five_out') {
+      const corner=p.shooter.slot===p.cutSlot && p.spot.zone==='corner';
+      if (i===0) {
+        x=screen?8.4:corner?4.8:11.8;
+        z=s*(screen?3.3:corner?2.2:6.8);
+      } else if (i===p.screenSlot) {
+        x=screen?9.3:7.4;
+        z=s*(screen?6:5.8);
+      } else if (i===p.cutSlot) {
+        // Curl off the outside shoulder before filling the vacated top.
+        const curl=screen && p.age<p.screenAt+3 && squareDistance(a,p.attack[p.screenSlot])<3.5**2;
+        x=curl?8.6:corner?11.8:4.8;
+        z=s*(curl?5.7:corner?6.8:2.2);
+      } else if (i>=3 && a.x*dir<7.4) z=i===3?-2.8:2.8;
+      if (!screen && a===p.shooter && p.spot.zone==='rim') {
+        x=p.spot.x*dir;
+        z=p.spot.z;
+      }
+    } else if (p.offense==='princeton') {
+      if (i===3) { x=screen?8.8:11.4; z=screen?-2.8:-6.4; }
+      if (i===2) {
+        x=screen?10.6:p.three?6.6:11.5;
+        z=screen?-1.6:p.three?-5.8:-0.9;
+      }
+      if (!screen && i===0) { x=4.8; z=3.8; }
+      if (!screen && i===1) { x=11.2; z=6.5; }
+    } else if (role===0) {
+      x=screen?7.8:a===p.shooter?p.spot.x*dir:10.6;
+      z=screen?s*3.1:a===p.shooter?p.spot.z:s*1.4;
+    }
+    if (!screen && p.kickout && a===p.shooter) { x=p.spot.x*dir; z=p.spot.z; }
+  }
+  if (iso && role!==0 && !p.fast && !p.quick && a.z*s>-2.2 && stage>=1) {
+    // Clear the driving lane before continuing downcourt against pressure.
+    x=Math.min(x,Math.max(3.8,a.x*dir+1.5));
+    z=-s*Math.max(3.4,-s*z);
+  }
+  a.targetX=x;
+  a.targetZ=z;
+}
+
+// Reuse the five bodies as the target buffer. Never move a protected target.
+// If the landmarks already diverge, only bend the route around the teammate.
+function spaceAttack(p) {
+  const a=p.attack, screen=p.phaseIndex===2?p.screenSlot:-1;
+  const ball=p.pass?p.pass.to:p.carrier, shooter=p.phaseIndex===3?p.shooter.slot:-1;
+  for (let i=0;i<4;i++) {
+    for (let j=i+1;j<5;j++) {
+      if ((i===screen && j===p.cutSlot) || (j===screen && i===p.cutSlot)) continue;
+      const fixedI=i===ball || i===screen || i===shooter;
+      const fixedJ=j===ball || j===screen || j===shooter;
+      if (fixedI && fixedJ) continue;
+      const yieldI=fixedJ || (!fixedI && (j===p.cutSlot || (p.phaseIndex===3 && j===p.screenSlot)));
+      const mover=yieldI?a[i]:a[j], other=yieldI?a[j]:a[i];
+      const dx=mover.targetX-other.targetX, dz=mover.targetZ-other.targetZ;
+      const gap2=dx*dx+dz*dz, dist2=squareDistance(mover,other);
+      if (gap2>=3.5**2 && dist2>=3.5**2) continue;
+      let x=mover.targetX, z=mover.targetZ;
+      if (gap2<3.5**2 && p.offense==='horns_pnr' && mover.slot===p.screenSlot &&
+          other.slot===0 && p.spot.zone==='rim') {
+        // A guard turning the corner owns the near block. Keep the roller
+        // moving downhill to the far dunker spot rather than backing up.
+        z=other.targetZ-p.weak*Math.sqrt(3.5**2-dx*dx);
+      } else if (gap2<3.5**2) {
+        const k=3.5/Math.sqrt(gap2 || 1);
+        x=other.targetX+dx*k;
+        z=other.targetZ+(gap2?dz*k:(z<0?-3.5:3.5));
+      } else {
+        const rx=(mover.x-other.x)*p.dir, rz=mover.z-other.z;
+        const vx=x-mover.x*p.dir, vz=z-mover.z;
+        if (rx*vx+rz*vz>=0 && Math.abs(rz)>=Math.abs(dz)*0.8) continue;
+        const side=Math.abs(dz)>1 && vx>0?Math.sign(dz):rz*vx<rx*vz?-1:1;
+        const bend=1.5*(3.5-Math.sqrt(dist2))/Math.max(1,Math.sqrt(vx*vx+vz*vz));
+        x-=side*vz*bend;
+        z+=side*vx*bend;
+      }
+      mover.targetX=clamp(x,3.8,12.6);
+      if (p.offense==='iso_clutch' && mover.slot!==p.ace) z=-p.weak*Math.max(2.2,-z*p.weak);
+      mover.targetZ=clamp(z,-6.9,6.9);
+    }
+  }
 }
 
 function offenseStep(p,i) {
   const a=p.attack[i], dir=p.dir, stage=p.phaseIndex;
-  const role=p.offense==='iso_clutch' ? (i===p.ace?0:i===0?p.ace:i) : i;
-  const anchor=formations[p.offense][role];
-  let x=anchor[0], z=anchor[1], action=stage===0?'sprint':'jog', pace=1;
-  const screen=i===p.screenSlot && !p.fast && !p.quick;
-  if (p.fast || p.quick) {
-    if (a===p.shooter) { x=p.spot.x*dir; z=p.spot.z; }
-    else if (i>=3) { x=11; z=i===3?-2:2; }
-  } else if (p.offense==='horns_pnr') {
-    if (screen && stage<3) {
-      x=stage===2?6.35:7.4;
-      z=p.weak*(stage===2?1.15:2.15);
-    } else if (i===0 && stage>=2) {
-      x=stage===2?6.3:10.9;
-      z=p.weak*(stage===2?2.15:1.2);
-    } else if (i>=3 && stage>=3) {
-      x=screen?11.6:5.4;
-      z=screen?-0.5*p.weak:-3*p.weak;
-    }
-  } else if (p.offense==='five_out') {
-    if (screen && stage===2) { x=9.4; z=p.weak*6.2; }
-    if (i===p.cutSlot && stage>=2) { x=11.8; z=p.weak*6.87; }
-  } else if (p.offense==='princeton') {
-    if (screen && stage<=2) { x=9.5; z=-4.3; }
-    if (i===p.cutSlot && stage>=2) { x=11.8; z=-0.7; action='sprint'; }
-    if (i===4 && stage>=1) action='post_up';
-  } else if (role===0 && stage>=2) {
-    x=stage===2?7.3:11.4;
-    z=stage===2?2.2:0.65;
-  }
-  if (a===p.shooter && stage>=3 && !p.released) {
-    x=p.spot.x*dir;
-    z=p.spot.z;
-  }
-  if (screen && stage===2 && !a.hasBall && (Math.abs(a.x*dir-x)<1.7 || squareDistance(a,p.screenTarget)<2.25)) {
+  const x=a.targetX*dir, z=a.targetZ, dist2=(a.x-x)**2+(a.z-z)**2;
+  const set=!p.fast && !p.quick;
+  let action='jog', pace=1;
+  if (stage===0 || (stage===1 && !a.hasBall && dist2>9)) {
+    action='sprint';
+    pace=1.12;
+  } else if (set && stage===2 && i===p.screenSlot && !a.hasBall && dist2<0.65**2) {
     action='set_screen';
     p.screenActive=true;
-  }
+  } else if (set && p.offense==='princeton' && i===4) action='post_up';
+  else if (dist2>9 || (stage===2 && p.offense==='princeton' && i===p.cutSlot)) {
+    action='sprint';
+    if (stage===3 && p.offense==='horns_pnr' && i===p.screenSlot) pace=1.12;
+  } else if (dist2<0.08) action='idle_ready';
   if (a.hasBall) {
-    if (p.offense==='princeton' && i===4 && !p.quick && !p.fast) action='post_up';
-    else if (stage===2 && p.age<p.screenAt+4) {
+    if (action!=='post_up' && stage===2 && (p.offense==='iso_clutch' || p.age<p.screenAt+4)) {
       action='crossover';
       if (p.age===p.screenAt+2) a.ballHand=a.ballHand==='R'?'L':'R';
-    } else {
+    } else if (action!=='post_up') {
       action='dribble_drive';
-      pace=p.screenHit || stage===0 || p.fast?1:0.9;
+      if (stage!==0 && !p.screenHit && !p.fast) pace=0.9;
       if (Math.abs(z-a.z)>0.65) a.ballHand=(z-a.z)*dir>0?'R':'L';
     }
   } else if (p.pass?.from===i) action='pass';
-  else if (action==='jog' && (x*dir-a.x)**2+(z-a.z)**2<0.08) action='idle_ready';
-  const jump=p.age-p.releaseAt;
-  if (a===p.shooter && jump>=-2 && jump<=5) {
-    a.y=Math.sin(Math.PI*(jump+2)/7)*(p.dunk?1.04:0.68);
+  if (a===p.shooter && p.releaseAt-p.age<=2) {
+    a.y=Math.sin(Math.PI*(p.age-p.releaseAt+2)/7)*(p.dunk?1.04:0.68);
     action=p.dunk?'dunk':'jump_shot';
-    if (jump>=0) { x=a.x*dir; z=a.z; pace=0; }
-  } else if (p.released && (i>=3 || a.x*dir>8 && Math.abs(a.z)<4)) {
-    action='rebound_boxout';
-    x=11.8;
-    z=(i%2?1:-1)*0.85;
+    if (p.age===p.releaseAt) pace=0;
   }
-  if (a===p.rebounder && p.carom) {
-    x=p.carom.x*dir;
-    z=p.carom.z;
-    a.y=0.76*Math.sin(Math.PI*(p.age-p.caromAt)/5);
-  }
-  steerPlayer(a,x*dir,z,action,pace);
-  a.facing=Math.atan2(dir*rim-a.x,-a.z);
+  steerPlayer(a,x,z,action,pace);
+  a.facing=stage===0 && !a.hasBall?Math.atan2(a.vx,a.vz):Math.atan2(dir*rim-a.x,-a.z);
 }
 
-function defenseStep(p,i,ball) {
-  const d=p.defense[i], dir=p.dir, stage=p.phaseIndex;
-  let slot=i;
-  if (p.switched) {
-    if (i===p.cutSlot) slot=p.screenSlot;
-    if (i===p.screenSlot) slot=p.cutSlot;
+function matchupSlot(p,i) {
+  if (!p.switched) return i;
+  return i===p.cutSlot?p.screenSlot:i===p.screenSlot?p.cutSlot:i;
+}
+
+// Pick once before anyone moves. In a box-and-one the chaser never abandons
+// the star to close out on an unrelated catch.
+function onBallSlot(p,ball) {
+  if (p.scheme!=='zone_23' && p.scheme!=='box_one') return matchupSlot(p,ball.slot);
+  if (p.scheme==='box_one' && ball.slot===p.lockSlot) return p.lockSlot;
+  let nearest=-1, best=Infinity;
+  for (let i=0;i<5;i++) {
+    if (i===p.lockSlot) continue;
+    const d2=squareDistance(ball,p.defense[i]);
+    if (d2<=best) { nearest=i; best=d2; }
   }
-  const mark=p.attack[slot], locked=mark.id===p.analysis.lockedId;
-  const pressure=p.scheme==='full_press' || locked;
-  let x=mark.x*dir+(pressure?0.72:1.2), z=mark.z*(pressure?1:0.9);
-  let action='defensive_slide';
-  const help=p.scheme==='zone_23' || p.scheme==='box_one' && !locked;
-  if (help) {
-    const base=p.scheme==='zone_23'?zone[i]:box[i-(i>p.lockSlot?1:0)];
-    x=base[0]+clamp((ball.x*dir-7)*0.12,-1.7,0.7);
-    z=base[1]+ball.z*0.24;
-  } else if (stage<2 && !pressure) {
-    // Get goal-side first, then turn to pick up the man in transition.
-    x=Math.max(6,x);
-  } else if (p.offense==='iso_clutch' && stage===3 && slot!==p.ace && i>=3) {
-    x=mix(x,ball.x*dir+0.65,0.52);
-    z=mix(z,ball.z,0.52);
+  // Outside pickup range the closest zone player runs the closeout but
+  // doesn't take the ball until he reaches the perimeter.
+  if (p.phaseIndex===3 && ball===p.shooter) p.defender=p.defense[nearest];
+  return best<=3.6**2?nearest:-1;
+}
+
+function defenseStep(p,i,ball,onBall) {
+  const d=p.defense[i], dir=p.dir, stage=p.phaseIndex, slot=matchupSlot(p,i);
+  const mark=p.attack[slot], bx=ball.x*dir, bz=ball.z;
+  let mx=mark.x*dir, mz=mark.z;
+  const locked=mark.id===p.analysis.lockedId, press=p.scheme==='full_press';
+  const area=p.scheme==='zone_23' || (p.scheme==='box_one' && !locked);
+  const base=area?(p.scheme==='zone_23'?zone[i]:box[i-(i>p.lockSlot?1:0)]):null;
+  const guarding=i===onBall, ball2=squareDistance(d,ball);
+  const drop=stage>=2 && p.offense==='horns_pnr' && !p.fast && !p.quick &&
+    slot===p.screenSlot && !locked && (p.scheme==='man_to_man' || p.scheme==='box_one');
+  const tag=stage===3 && p.offense==='horns_pnr' && p.scheme==='man_to_man' && slot===(p.weak<0?2:1);
+  const jump=p.age-p.releaseAt, contest=d===p.defender && jump>=-2 && jump<=5;
+  const close=stage===3 && ball===p.shooter && (guarding || (onBall<0 && d===p.defender));
+  // Beat a trailing finisher to his lane rather than following him into
+  // traffic at half court. Once level, guard his actual position.
+  if (stage>=1 && !press && !guarding && !locked && !drop && mark.targetX>mx+1) {
+    mx+=Math.min(3,mark.targetX-mx);
+    mz=mix(mz,mark.targetZ,0.6);
   }
-  if (p.screenActive && d===p.screenTarget && !p.switched && !p.screenHit && !locked) {
+  let x,z,role;
+  if (stage===0) {
+    // Sprint to the goal side of the anticipated lane. Only the press picks
+    // up in the backcourt, with the last big still protecting the basket.
+    role='transition';
+    if (press && i!==4) {
+      x=mx+0.85;
+      z=mix(mz,mark.targetZ,0.35);
+    } else {
+      const anchor=formations[p.offense][p.offense==='iso_clutch'?isoRole(p,i):i];
+      x=base?base[0]:Math.max(6,anchor[0]+1);
+      z=base?base[1]:anchor[1]*0.86;
+      if (!base && p.offense==='iso_clutch') {
+        const role=isoRole(p,i);
+        z=p.weak*(role===4?1.7:role===3?-0.3:role===2?-3:role===1?-5.6:4.4);
+      }
+      x=Math.min(x,d.x*dir+(area && Math.abs(z)>2?2.5:6));
+    }
+  } else if (close || contest) {
+    const a=p.shooter, dx=rim-a.x*dir;
+    const cushion=p.three?(press || locked?0.96:1.46):0.78;
+    const scale=cushion/Math.max(0.1,Math.sqrt(dx*dx+a.z*a.z));
+    x=a.x*dir+dx*scale;
+    z=a.z*(1-scale);
+    role='on_ball';
+    if (!contest && ball2>2.4**2) {
+      if (locked) role='chaser';
+      else if (area && !guarding) role='help_shell';
+    }
+  } else if (locked) {
+    x=mx+0.72;
+    z=mix(mz,bz,0.18);
+    role=guarding && ball2<=2.7**2?'on_ball':'chaser';
+  } else if (drop) {
+    x=stage===2?Math.min(10,mx+2):Math.min(11.6,mx+0.9);
+    z=mix(mz,0,stage===2?0.45:0.35);
+    role='drop';
+  } else if (guarding) {
+    x=bx+(press?0.72:1.12);
+    z=bz*(press?0.97:0.9);
+    role='on_ball';
+  } else if (area) {
+    x=base[0]+clamp((bx-7)*0.12,-1.5,0.7);
+    z=base[1]+bz*0.22;
+    // When a low defender takes the ball, the guards fan back out rather
+    // than triple-teaming the same pick at the nail.
+    if (stage>=1 && p.offense==='horns_pnr' && base[0]<8 && (stage>=2 || p.scheme==='box_one')) {
+      z=Math.sign(base[1])*4.8+bz*0.1;
+    } else if (stage===1 && base[0]<8 && onBall>=2) {
+      z=Math.sign(base[1])*4.3+bz*0.1;
+    }
+    role='help_shell';
+  } else if (press) {
+    if (i===4) {
+      x=clamp(bx+3,9.8,11.8);
+      z=bz*0.32;
+    } else if (i===(onBall===0?1:0) && Math.abs(bz)>3.8) {
+      x=bx-0.6;
+      z=bz-Math.sign(bz)*1.1;
+    } else {
+      x=mix(mx,bx,0.24)+0.45;
+      z=mix(mz,bz,0.31);
+    }
+    role=i===4?'help_shell':'deny';
+  } else if (tag) {
+    x=10.6;
+    z=-p.weak*2.6;
+    role='help_shell';
+  } else if (stage===3 && p.offense==='iso_clutch' && isoRole(p,slot)===4) {
+    x=mix(mx,bx+1,0.4);
+    z=mix(mz,bz,0.48);
+    role='help_shell';
+  } else if ((mz*bz<0 && Math.abs(bz)>1.2) || squareDistance(mark,ball)>7**2) {
+    x=clamp(mx+1.5,6.2,11.8);
+    z=mz*0.52+clamp(bz*0.07,-0.4,0.4);
+    role='help_shell';
+  } else {
+    x=clamp(mix(mx,bx,0.28)+1.05,4.4,12.1);
+    z=mix(mz,bz,0.30);
+    role='deny';
+  }
+  if (p.offense==='five_out' && stage===2 && !area && !locked && !guarding && !p.switched) {
+    if (slot===p.screenSlot) {
+      x=10.9;
+      z=4.8*p.weak;
+    } else if (slot===p.cutSlot) {
+      x=mx+0.5;
+      z=mz+0.7*p.weak;
+    }
+  }
+  if (p.offense==='princeton' && (stage===2 || (press && stage===3)) && !area && !locked && !p.switched && !guarding) {
+    // Top-lock the cutter. His screener's defender protects the short corner
+    // instead of squeezing three defenders into the high-post entry.
+    if (slot===p.cutSlot) {
+      x=mx-0.45;
+      z=mz-0.8;
+    } else if (slot===p.screenSlot) {
+      x=11.3;
+      z=-4.6;
+    }
+  }
+  if (stage===2 && p.screenSlot>=0 && !p.switched && !locked && !area) {
     const screener=p.attack[p.screenSlot];
-    x=screener.x*dir-0.18;
-    z=screener.z;
-  } else if (stage===3 && (mark===p.shooter && !help || d===p.defender && help) &&
-    (p.shooter.hasBall || p.pass?.to===p.shooter.slot && p.age>=p.pass.start+2)) {
-    // Help defenders must first read the pass. Close from the basket side,
-    // leaving a cushion on the perimeter to avoid flying past a pump fake.
-    const cushion=p.three?(pressure?0.96:1.46):0.78;
-    const dx=rim-p.shooter.x*dir, dz=-p.shooter.z;
-    const k=cushion/Math.max(0.1,Math.sqrt(dx*dx+dz*dz));
-    x=p.shooter.x*dir+dx*k;
-    z=p.shooter.z+dz*k;
-    action='closeout_contest';
+    if (p.screenActive && d===p.screenTarget && !p.screenHit) {
+      x=screener.x*dir-0.18;
+      z=screener.z;
+    } else if (p.scheme==='switch_all' && slot===p.screenSlot &&
+        (screener.x*dir-screener.targetX)**2+(screener.z-screener.targetZ)**2<1.8**2) {
+      x=screener.x*dir+0.45;
+      z=screener.z;
+    }
   }
-  const jump=p.age-p.releaseAt;
-  if (d===p.defender && jump>=-2 && jump<=5) {
+  // Off-ball teammates fan out to cover gaps. The two defenders involved
+  // in the screen keep their coverage while the rest protect the perimeter.
+  const inPick=stage===2 && !area && (i===p.cutSlot || (i===p.screenSlot && p.scheme==='switch_all'));
+  if (stage>0 && !guarding && !close && !contest && !locked && !drop && !inPick && !tag) {
+    const clearance=area || press?3.8:3.5;
+    let pushX=0, pushZ=0;
+    for (let j=0;j<5;j++) {
+      if (i===j) continue;
+      const mate=p.defense[j];
+      const dx=x-(mate.x+mate.vx*0.18)*dir, dz=z-(mate.z+mate.vz*0.18);
+      const gap2=dx*dx+dz*dz;
+      if (gap2>=clearance**2) continue;
+      const k=clearance/Math.sqrt(Math.max(0.01,gap2))-1;
+      pushX+=dx*k;
+      pushZ+=dz*k;
+    }
+    x+=clamp(pushX,-1.8,1.8);
+    z+=clamp(pushZ,-1.8,1.8);
+    if (p.scheme==='box_one') {
+      // Leave the middle to the face guard and the dropping big.
+      const side=Math.sign(base[1]);
+      z=side*Math.max(z*side,base[0]<8 && p.offense==='horns_pnr'?4.7:3.1);
+      if (p.offense==='princeton' && base[0]<8) {
+        // Guard the two slots outside the high-post entry.
+        x=Math.min(x,5.2);
+        z=side*Math.max(3.9,side*z);
+      }
+      if (p.offense==='five_out' && base[0]<8) {
+        // Deny the return pass above the screen instead of trailing the cut.
+        x=Math.min(x,6.2);
+        z=side*Math.max(5.8,side*z);
+      }
+    }
+  }
+  x=clamp(x,-13.5,13.5)*dir;
+  z=clamp(z,-7,7);
+  const dist2=(d.x-x)**2+(d.z-z)**2, speed2=d.vx*d.vx+d.vz*d.vz;
+  const recover=dist2>3**2 || speed2>3.5**2 || (guarding && ball2>2.7**2);
+  const run=dist2>3**2 || p.fast || speed2>4.6**2?'sprint':'jog';
+  let action, pace=1;
+  if (stage===0 || (p.fast && !contest && !close && (dist2>3.2**2 || d.x*dir<bx-1))) {
+    role='transition';
+    action=run;
+    if (stage===0) pace=1.12;
+  } else if (contest) {
     d.y=Math.sin(Math.PI*(jump+2)/7)*0.68;
     action='closeout_contest';
-  } else if (p.released && (i>=3 || d.x*dir>8 && Math.abs(d.z)<4)) {
-    x=12.25;
-    z=(i%2?1:-1)*0.72;
-    action='rebound_boxout';
+    pace=0.75;
+  } else if (close) {
+    const far=ball2>2.4**2;
+    action=far?'sprint':'closeout_contest';
+    pace=far?1.06:0.78;
+  } else if (recover) {
+    action=run;
+  } else if (role==='on_ball' || (!area && !locked && role!=='drop' && mark.action==='post_up' &&
+    squareDistance(d,mark)<=2.4**2)) {
+    action='defensive_slide';
+    role='on_ball';
+    pace=0.46;
+  } else {
+    action=dist2<0.25 && speed2<1.2**2?'idle_ready':dist2>2.8**2 && role==='deny'?'sprint':'jog';
   }
-  if (d===p.rebounder && p.carom) {
-    x=p.carom.x*dir;
-    z=p.carom.z;
-    d.y=0.76*Math.sin(Math.PI*(p.age-p.caromAt)/5);
+  d.defRole=role;
+  steerPlayer(d,x,z,action,pace);
+  d.facing=action==='sprint' || (action==='jog' && (recover || role==='transition'))?
+    Math.atan2(d.vx,d.vz):Math.atan2(ball.x-d.x,ball.z-d.z);
+}
+
+function reboundStep(p,a,i,defense) {
+  const dir=p.dir, jump=p.age-p.releaseAt;
+  const spot=defense?outlets[i]:crash[i];
+  let x=spot[0]*dir, z=spot[1], boxout=defense?i>=2:i>=3, pace=1;
+  if (!defense && i===2) {
+    boxout=a!==p.shooter && a.x*dir>8.5;
+    if (!boxout) { x=7.2*dir; z=a.z<0?-5.6:5.6; }
   }
-  steerPlayer(d,x*dir,z,action);
-  d.facing=Math.atan2(ball.x-d.x,ball.z-d.z);
+  if (defense) a.defRole=boxout?'help_shell':'deny';
+  let action;
+  if (jump<=5 && a===(defense?p.defender:p.shooter)) {
+    if (defense) a.defRole='on_ball';
+    a.y=Math.sin(Math.PI*(jump+2)/7)*(defense || !p.dunk?0.68:1.04);
+    action=defense?'closeout_contest':p.dunk?'dunk':'jump_shot';
+    x=a.x;
+    z=a.z;
+    pace=defense?0.75:0;
+  } else {
+    if (p.carom && a===p.rebounder) {
+      x=p.carom.x;
+      z=p.carom.z;
+      a.y=0.76*Math.sin(Math.PI*(p.age-p.caromAt)/5);
+      boxout=true;
+    }
+    const dist2=(a.x-x)**2+(a.z-z)**2;
+    action=boxout && dist2<=2.6**2?'rebound_boxout':dist2<0.25?'idle_ready':
+      dist2>9 && (!defense || boxout)?'sprint':'jog';
+  }
+  steerPlayer(a,x,z,action,pace);
+  a.facing=Math.atan2(dir*rim-a.x,-a.z);
 }
 
 function flight(b,state,x,y,z,tx,ty,tz,t,arc) {
@@ -324,15 +655,23 @@ export function animateCourt(g) {
   const carrier=p.released || p.pass || p.inbound && p.age<3 ? -1:p.carrier;
   for (let i=0;i<5;i++) {
     const a=p.attack[i];
+    a.defRole=null;
     a.y=0;
     a.hasBall=i===carrier;
-    offenseStep(p,i);
-  }
-  if (p.screenActive && p.scheme==='switch_all' && p.age>=p.screenAt+3) p.switched=true;
-  const focus=p.released || p.pass?g.ball:p.attack[p.carrier];
-  for (let i=0;i<5;i++) {
     p.defense[i].y=0;
-    defenseStep(p,i,focus);
+    if (p.released) {
+      reboundStep(p,a,i,false);
+      reboundStep(p,p.defense[i],i,true);
+    } else offenseTarget(p,i);
+  }
+  if (!p.released) {
+    if (p.phaseIndex>=1 && !p.fast && !p.quick) spaceAttack(p);
+    for (let i=0;i<5;i++) offenseStep(p,i);
+    if (p.screenActive && p.scheme==='switch_all' && p.age>=p.screenAt+3) p.switched=true;
+    const ball=p.attack[p.pass?p.pass.to:p.carrier];
+    const onBall=p.phaseIndex===0?-1:onBallSlot(p,ball);
+    if (p.phaseIndex===3 && ball===p.shooter && onBall>=0) p.defender=p.defense[onBall];
+    for (let i=0;i<5;i++) defenseStep(p,i,ball,onBall);
   }
   resolveCollisions(g.bodies,g);
   updateBall(g);
@@ -345,8 +684,8 @@ export function playContext(p) {
     :p.kickout?'遭遇夹击 · 分到底角':p.oreb?'前场板 · 二次进攻':p.fast?'抢先快攻'
     :p.scheme==='zone_23' && p.passIndex===2 && p.pass?'横传转移 · 调动联防':labels[p.offense][p.phaseIndex];
   return {phase:p.phase,stepLabel,offensePlay:p.offense,defenseScheme:p.scheme,passCount:p.passCount,
-    screenActive:screen?{screenerId:screen.id,screenerName:screen.nameCn,x:round(screen.x),z:round(screen.z),
+    screenActive:screen?{screenerId:screen.id,screenerName:screen.nameCn,x:coord(screen.x),z:coord(screen.z),
       targetId:p.screenTarget.id,hit:p.screenHit}:null,
-    passLane:pass?{fromId:p.attack[pass.from].id,toId:receiver.id,fromX:round(pass.x),fromZ:round(pass.z),
-      toX:round(receiver.x),toZ:round(receiver.z),active:true}:null};
+    passLane:pass?{fromId:p.attack[pass.from].id,toId:receiver.id,fromX:coord(pass.x),fromZ:coord(pass.z),
+      toX:coord(receiver.x),toZ:coord(receiver.z),active:true}:null};
 }
