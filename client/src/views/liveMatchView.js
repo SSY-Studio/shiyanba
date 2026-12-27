@@ -17,6 +17,7 @@ import {
 import { cleanHudText, createUltimateOverlay } from './ultimateOverlay.js';
 import { enhanceComicSelects, syncComicSelect, closeAllComicSelects } from './comicSelect.js';
 import { MatchRenderer3D } from '../campus/matchRenderer3D.js';
+export { preloadPlayerAssets } from '../campus/playerSkeleton3D.js';
 import '../styles/pro-analytics.css';
 import {
   normalizeLiveAnalytics, scoreMetrics, renderEventsHTML, renderGroupedFotMobStatsHTML,
@@ -27,6 +28,7 @@ import { courtSfx } from '../audio/courtSoundEngine.js';
 import {
   escapeHtml,
   formatClock,
+  triggerComicPop,
   normalizeAssetUrl,
   ratingTierClass,
   PLAY_DIAGRAMS,
@@ -1824,7 +1826,8 @@ export function createLiveMatchView(root, ctx) {
       api.invalidateMatchCaches(finalReportId);
       ctx.refreshLeagueState().catch(() => {});
     }
-    api.getMatchReport(finalReportId).catch(() => {});
+    if (ev.report?.scoreboard) api.cacheMatchReport(finalReportId, ev.report);
+    else api.getMatchReport(finalReportId).catch(() => {});
   }
 
   async function mount(opts = {}) {
@@ -1885,6 +1888,15 @@ export function createLiveMatchView(root, ctx) {
 
     // Start receiving snapshots while the GPU initializes.
     socket = connectMatchSocket(matchId, {
+      onReconnecting() {
+        if (current()) triggerComicPop('连接中断，正在重连…');
+      },
+      onRestored() {
+        if (current()) triggerComicPop('比赛已重新同步');
+      },
+      onUnavailable() {
+        if (current()) triggerComicPop('重连失败，请返回大厅重新进入比赛');
+      },
       onSnapshot(snap) {
         if (!current()) return;
         applySnapshotToRenderer(snap);

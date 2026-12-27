@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { POSITION_LABELS, getShiyanPlayer, getUltimateForPlayer } from '@shared/basketball-constants.js';
-import { escapeHtml, normalizeAssetUrl } from './coreHelpers.js';
+import { cardThumbnail, escapeHtml, normalizeAssetUrl } from './coreHelpers.js';
 export * from './coreHelpers.js';
 
 export function getTierFromOvr(ovr, explicitTier) {
@@ -338,7 +338,7 @@ export function renderStarterUltimates(starters, preview = false) {
     </div>`).join('')}</div>`;
 }
 
-export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag } = {}) {
+export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag, lazy = false } = {}) {
   const p = normalizePlayer(rawPlayer);
   const ownership = p.isUserOwned ? (p.isStarter ? '★ 本队首发' : '★ 本队替补')
     : p.ownerTeamName ? `可交易 · ${p.ownerTeamName}` : (teamTag || '自由球员');
@@ -352,7 +352,8 @@ export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag }
     )
     .join('');
 
-  const artBlock = `${p.art ? `<img src="${escapeHtml(p.art)}" alt="${escapeHtml(p.nameCn)}" onerror="this.remove()" />` : ''}
+  const artBlock = `${p.art ? `<img src="${escapeHtml(cardThumbnail(p.art))}" alt="${escapeHtml(p.nameCn)}"
+      decoding="async" ${lazy ? 'loading="lazy"' : ''} onerror="this.remove()" />` : ''}
     <div class="card-crest">${renderJerseyCrestSVG(p, p.kitPalette?.primary)}</div>`;
 
   return `

@@ -100,10 +100,11 @@ export function createAnalyticsView(root, ctx) {
     }
 
     const sb = report.scoreboard || {};
-    const homeName = isClassic ? '我方' : sb.homeName || sb.home?.nameCn || report.homeTeamName || '主队';
-    const homeEn = isClassic ? 'PLAYER 01' : sb.homeEn || sb.home?.nameEn || 'HOME';
-    const awayName = isClassic ? 'AI 教练' : sb.awayName || sb.away?.nameCn || report.awayTeamName || '客队';
-    const awayEn = isClassic ? 'CHALLENGER' : sb.awayEn || sb.away?.nameEn || 'AWAY';
+    const solo = isClassic && !report.isOnline;
+    const homeName = solo ? '我方' : report.onlineMeta?.homeClub || sb.homeName || sb.home?.nameCn || report.homeTeamName || '主队';
+    const homeEn = solo ? 'PLAYER 01' : sb.homeEn || sb.home?.nameEn || 'HOME';
+    const awayName = solo ? 'AI 教练' : report.onlineMeta?.awayClub || sb.awayName || sb.away?.nameCn || report.awayTeamName || '客队';
+    const awayEn = solo ? 'CHALLENGER' : sb.awayEn || sb.away?.nameEn || 'AWAY';
     const { homePts: homeScore, awayPts: awayScore } = data;
     names = { homeName, awayName };
     const quarters = sb.quarters || report.quarters || [];
@@ -247,7 +248,7 @@ export function createAnalyticsView(root, ctx) {
       report = payload;
       data = normalizeLiveAnalytics(report);
       render();
-    }).catch((err) => {
+    }, { maxAgeMs: 60000 }).catch((err) => {
       if (current() && selectedMatchId === id) showError(err);
     });
   }

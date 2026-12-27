@@ -90,3 +90,7 @@ export function triggerComicPop(text, anchorRect = null, variant = 'gold') {
   document.body.appendChild(pop);
   setTimeout(() => pop.remove(), 1100);
 }
+
+export function cardThumbnail(url) {
+  return url?.replace(/^\/assets\/cards\/(s(?:0[1-9]|1\d|2[0-4])\.webp)$/, '/assets/cards/small-v1/$1');
+}

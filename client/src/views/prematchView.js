@@ -15,6 +15,7 @@ import {
 } from '@shared/basketball-constants.js';
 import { api, nextOpponent } from '../api/client.js';
 import {
+  cardThumbnail,
   escapeHtml,
   normalizePlayer,
   normalizeTeam,
@@ -341,7 +342,7 @@ export function createPrematchView(root, ctx) {
       const coords = diagram.positions[posKey] || { x: 50, y: 50 };
       const isSel = selectedStarterIdx === idx;
       const art = p.art
-        ? `<img src="${escapeHtml(p.art)}" alt="${escapeHtml(p.nameCn)}" />`
+        ? `<img src="${escapeHtml(cardThumbnail(p.art))}" alt="${escapeHtml(p.nameCn)}" />`
         : `<div style="width:100%;height:100%;padding:4px 3px 18px;background:var(--ink-card);">${renderJerseyCrestSVG(p)}</div>`;
       return `
         <div class="court-token ${isSel ? 'is-active' : ''}" data-pm-starter="${idx}" style="left:${coords.x}%;top:${coords.y}%;width:70px;">

@@ -288,10 +288,12 @@ export class RisographPipeline {
     this.resize(size.x, size.y);
   }
 
-  resize(w, h) {
+  resize(w, h, scale = 1) {
     const width = Math.max(1, Math.floor(w)), height = Math.max(1, Math.floor(h));
-    this.renderer.setSize(width, height, false);
-    const x = Math.floor(width * this.ratio), y = Math.floor(height * this.ratio);
+    const ratio = this.ratio * scale;
+    this.renderer.setDrawingBufferSize(width, height, ratio);
+    const x = Math.max(1, Math.floor(width * ratio)), y = Math.max(1, Math.floor(height * ratio));
+    // EffectComposer retains its original pixel ratio across buffer resizes.
     this.composer.setSize(x / this.ratio, y / this.ratio);
     this.post.uniforms.uTexel.value.set(1 / x, 1 / y);
   }

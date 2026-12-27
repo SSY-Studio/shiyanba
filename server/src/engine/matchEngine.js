@@ -919,7 +919,7 @@ export class MatchEngine extends EventEmitter {
       if (this.speed===4) clearUltimatePause(this);
       else {
         if (this.speed && --this.ultPauseTicks===0) clearUltimatePause(this);
-        this.emit(events.SNAPSHOT,this.snapshot());
+        if (this.listenerCount(events.SNAPSHOT)) this.emit(events.SNAPSHOT,this.snapshot());
         return;
       }
     }
@@ -928,7 +928,7 @@ export class MatchEngine extends EventEmitter {
       this.advance();
       if (this.ultPauseTicks && (this.speed===1 || this.speed===2)) break;
     }
-    if (!this.completed) this.emit(events.SNAPSHOT,this.snapshot());
+    if (!this.completed && this.listenerCount(events.SNAPSHOT)) this.emit(events.SNAPSHOT,this.snapshot());
   }
 
   start() {

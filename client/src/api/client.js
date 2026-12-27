@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { API_ENDPOINTS, WS_SERVER_EVENTS, WS_CLIENT_COMMANDS } from '@shared/protocol.js';
+import { applySnapshotDelta } from '@shared/snapshotDelta.js';
 
 export const ONLINE_TOKEN_KEY = 'court_boss_online_token';
 
@@ -178,7 +179,7 @@ export const api = {
     ONLINE_ENDPOINTS.CHALLENGE_RESPOND.replace(':challengeId', encodeURIComponent(challengeId)),
     typeof acceptOrBody === 'object' ? acceptOrBody : { accept: Boolean(acceptOrBody) }),
   onlineGetRoom: (roomId) => request(roomUrl(ONLINE_ENDPOINTS.ROOMS, roomId)),
-  onlineRoomAction: roomAction(ONLINE_ENDPOINTS.ROOM_ACTION),
+  onlineRoomAction: (id, body) => post(roomUrl(ONLINE_ENDPOINTS.ROOM_ACTION, id), { ...body, compact: true }),
   onlineLeaderboard: () => request(ONLINE_ENDPOINTS.LEADERBOARD),
   onlineH2H: (targetUserId) => request(ONLINE_ENDPOINTS.H2H.replace(':targetUserId', encodeURIComponent(targetUserId))),
   onlineMarkNoticesRead: () => post(ONLINE_ENDPOINTS.NOTICES_READ, {}),
@@ -213,6 +214,11 @@ export const api = {
   getMatchHistory: (options) => get(urls.history, options),
   scoutOpponent: (id, options) => get(urls.scout(id), options),
   getMatchReport: (id, options) => get(urls.report(id), options),
+  cacheMatchReport(id, report) {
+    const url = urls.report(id);
+    inflight.delete(url);
+    cache.set(url, { data: report, ts: Date.now() });
+  },
   advanceDay: () => post(API_ENDPOINTS.LEAGUE_ADVANCE_DAY, {}, []),
   resetLeague: () => post(API_ENDPOINTS.LEAGUE_RESET, {}, []),
   updateLineup: (starterIds) => post(API_ENDPOINTS.ROSTER_LINEUP, { starterIds }, rosterKeys),
@@ -243,7 +249,7 @@ export function connectOnlineSocket(handlers = {}, { token } = {}) {
 
   function connect() {
     const authToken = token ?? getOnlineToken();
-    ws = new WebSocket(`${proto}//${window.location.host}/ws/online?token=${encodeURIComponent(authToken)}`);
+    ws = new WebSocket(`${proto}//${window.location.host}/ws/online?compact=1&token=${encodeURIComponent(authToken)}`);
     ws.addEventListener('open', () => {
       delay = 1000;
       handlers.onOpen?.();
@@ -291,16 +297,28 @@ export function connectOnlineSocket(handlers = {}, { token } = {}) {
 export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const authToken = token ?? getOnlineToken();
-  const url = `${proto}//${window.location.host}/ws/match/${encodeURIComponent(matchId)}` +
-    (authToken ? `?token=${encodeURIComponent(authToken)}` : '');
-  const ws = new WebSocket(url);
+  const url = `${proto}//${window.location.host}/ws/match/${encodeURIComponent(matchId)}?compact=1` +
+    (authToken ? `&token=${encodeURIComponent(authToken)}` : '');
+  let ws, retryTimer;
+  let closed = false;
+  let retries = 0;
   const queue = [];
   let recentUltimate;
+  let snapshot;
 
   function dispatch(type, payload) {
     switch (type) {
       case WS_SERVER_EVENTS.SNAPSHOT:
-        handlers.onSnapshot?.(payload);
+        snapshot = payload;
+        if (retries) {
+          retries = 0;
+          handlers.onRestored?.();
+        }
+        handlers.onSnapshot?.(snapshot);
+        break;
+      case WS_SERVER_EVENTS.DELTA:
+        snapshot = applySnapshotDelta(snapshot, payload);
+        handlers.onSnapshot?.(snapshot);
         break;
       case WS_SERVER_EVENTS.CALLOUT:
         handlers.onCallout?.(payload);
@@ -326,6 +344,7 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
         handlers.onShotEvent?.(payload);
         break;
       case WS_SERVER_EVENTS.FINAL:
+        closed = true;
         handlers.onFinal?.(payload);
         break;
       default:
@@ -334,14 +353,8 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
     }
   }
 
-  ws.addEventListener('open', () => {
-    while (queue.length && ws.readyState === WebSocket.OPEN) {
-      ws.send(queue.shift());
-    }
-    handlers.onOpen?.();
-  });
-
-  ws.addEventListener('message', (ev) => {
+  function receive(ev) {
+    if (closed) return;
     try {
       const msg = JSON.parse(ev.data);
       const type = msg.type || msg.event;
@@ -350,17 +363,32 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
     } catch (err) {
       console.warn('[WS] Failed to parse frame:', err);
     }
-  });
+  }
 
-  ws.addEventListener('close', (ev) => {
-    handlers.onClose?.(ev);
-  });
-
-  ws.addEventListener('error', (err) => {
-    handlers.onError?.(err);
-  });
+  function connect() {
+    snapshot = null;
+    ws = new WebSocket(url);
+    ws.addEventListener('open', () => {
+      while (queue.length && ws.readyState === WebSocket.OPEN) ws.send(queue.shift());
+      handlers.onOpen?.();
+    });
+    ws.addEventListener('message', receive);
+    ws.addEventListener('error', err => handlers.onError?.(err));
+    ws.addEventListener('close', ev => {
+      handlers.onClose?.(ev);
+      if (closed || ![1006, 1012, 1013].includes(ev.code)) return;
+      // Commands that were valid before a disconnect may be stale after a new possession.
+      queue.length = 0;
+      if (retries >= 6) return handlers.onUnavailable?.();
+      if (!retries) handlers.onReconnecting?.();
+      retryTimer = setTimeout(connect, Math.min(4000, 300 * 2 ** retries));
+      retries++;
+    });
+  }
+  connect();
 
   function send(type, data = {}) {
+    if (closed || retries) return;
     const body = JSON.stringify({ type, ...data, payload: data });
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(body);
@@ -402,6 +430,8 @@ export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
       send(WS_CLIENT_COMMANDS.SET_VENUE_PLATE, { plateMode });
     },
     close() {
+      closed = true;
+      clearTimeout(retryTimer);
       try {
         ws.close();
       } catch {

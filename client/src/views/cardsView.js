@@ -106,6 +106,15 @@ function createInspector(host, ctx, { modal = false } = {}) {
     selectMode('front');
     trade.hidden = p.isUserOwned || !p.ownerTeamId;
     frontEl.innerHTML = renderCardFrontHTML(p, { includeSheen: true });
+    // The wall image is usually already decoded. Swap only once the full art is ready.
+    const portrait = frontEl.querySelector('.card-layer-art img');
+    if (portrait && portrait.getAttribute('src') !== p.art) {
+      const full = new Image();
+      full.src = p.art;
+      full.decode().then(() => {
+        if (portrait.isConnected) portrait.src = full.src;
+      }).catch(() => {});
+    }
     backEl.innerHTML = renderCardBackHTML(p);
     metaTitle.textContent = `#${p.num} ${p.nameCn} (${p.pos})`;
     metaBadges.innerHTML = `
@@ -200,7 +209,7 @@ export function createCardsView(root, ctx) {
     }
     wall.innerHTML = list.map((p, index) => `
       <button class="card-shell" data-index="${index}" data-player-id="${escapeHtml(p.id)}"
-        aria-pressed="false" aria-label="检视 ${escapeHtml(p.nameCn)}">${renderCardFrontHTML(p)}</button>`).join('');
+        aria-pressed="false" aria-label="检视 ${escapeHtml(p.nameCn)}">${renderCardFrontHTML(p, { lazy: index >= 5 })}</button>`).join('');
     wall.scrollTop = 0;
     const player = list.find(p => p.id === selectedId) || list[0];
     if (!player) {

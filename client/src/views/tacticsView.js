@@ -12,6 +12,7 @@ import {
 import { api } from '../api/client.js';
 import { playUltimateCutinPreview } from './ultimateOverlay.js';
 import {
+  cardThumbnail,
   escapeHtml,
   normalizePlayer,
   PLAY_DIAGRAMS,
@@ -134,7 +135,7 @@ export function createTacticsView(root, ctx) {
       const coords = diagram.positions[posKey] || { x: 50, y: 50 };
       const isSel = selectedStarterIdx === idx;
       const dropCls = dropSlotIdx === idx ? 'slot-drop' : '';
-      const art = p.actionArt;
+      const art = cardThumbnail(p.actionArt);
       const portrait = art
         ? `<img src="${escapeHtml(art)}" alt="${escapeHtml(p.nameCn)}" />`
         : `<div style="width:100%;height:100%;padding:6px 4px 20px;background:var(--ink-card);">${renderJerseyCrestSVG(p)}</div>`;
@@ -162,7 +163,7 @@ export function createTacticsView(root, ctx) {
             <div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-bottom:24px;background:linear-gradient(150deg, ${b.shards[1]}cc, #0d1430);">
               ${
                 b.art
-                  ? `<img src="${escapeHtml(b.art)}" alt="${escapeHtml(b.nameCn)}" style="height:82px;object-fit:contain;" />`
+                  ? `<img src="${escapeHtml(cardThumbnail(b.art))}" alt="${escapeHtml(b.nameCn)}" style="height:82px;object-fit:contain;" />`
                   : `<div class="num" style="font-size:40px;line-height:0.85;color:var(--paper);-webkit-text-stroke:5px var(--ink);paint-order:stroke fill;">#${escapeHtml(b.num)}</div>
                      <div style="font:400 11.5px/1 var(--font-display);background:var(--accent);color:var(--ink);padding:2px 6px;margin-top:4px;border:2px solid var(--ink);">${escapeHtml(b.trait)}</div>`
               }

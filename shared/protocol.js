@@ -120,6 +120,7 @@ export const API_ENDPOINTS = {
 // Server -> Client frame types:
 export const WS_SERVER_EVENTS = {
   SNAPSHOT: 'match:snapshot',       // 15Hz real-time state: { matchId, status, clock, quarter, shotClock, score, possession, ball, players[10], homeStats, awayStats, teamFouls, timeouts, momentum, activeTactics, venueId, plateMode, playContext, contacts, liveAnalytics }
+  DELTA: 'match:delta',             // Opt-in compact=1, relative to the last snapshot on this ordered socket.
   CALLOUT: 'match:callout',         // 3-tier narrative callout + world-space pop/speech: { id, category, headline, detail, side, popText?, popColor?, worldPos?: [x,y,z], speech?: { playerId, text } }
   CUTIN: 'match:cutin',             // Dramatic skill/tactic cut-in banner: { playerId, playerName, jerseyNum, side, skillName, skillEn, desc, art? }
   ULTIMATE: 'match:ultimate',       // Full result and four-stage cinema cues, as above.

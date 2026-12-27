@@ -127,6 +127,8 @@ flowchart LR
 ### 2.2 WebSocket 协议 (`ws://<host>/ws/match/:matchId`)
 - **Server → Client (`WS_SERVER_EVENTS`)**：
   1. `match:snapshot`（15 Hz）包含时钟、比分、24s 进攻表、球权、3D 球轨迹、球员、双方数据、犯规、暂停、气势、当前战术、场馆画板和 `activeUltimate`。
+     - 比赛连接加 `?compact=1` 后，首帧、换人、积压恢复和终场发送完整快照。其余帧使用 `match:delta`，跳过完全相同的状态。按同一连接的接收顺序，用 `state` 覆盖顶层字段，按数组下标合并 `players/homeBench/awayBench` 中的球员字段，按字段合并 `liveAnalytics`。嵌套值整体替换。重连重新建立基准。
+     - 联机大厅连接加 `compact=1` 时，若该用户的所有连接都支持精简格式，`room:update` 的 `pool` 返回剩余球员 ID 列表。联机房间操作请求可用 `compact: true` 获取同一格式。完整资料来自共享球员表或初始房间，客户端兼容两种格式。
   2. `match:callout`：三层漫画叙事提示 + 世界坐标拟声词弹窗 (`worldPos`, `popText`) + 球员气泡 (`speech`)。
   3. `match:cutin`：王牌必杀/战术切入横幅。
   4. `match:dare_offer`：末节/胶着/暂停时的限时生死豪赌挑战（带燃烧引线）。

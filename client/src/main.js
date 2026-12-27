@@ -8,7 +8,7 @@ import './styles/views.css';
 
 import { api, setOnlineToken, clearOnlineToken } from './api/client.js';
 import { courtSfx } from './audio/courtSoundEngine.js';
-import { createLobbyView, mountParallaxStage } from './views/lobbyView.js';
+import { createLobbyView, mountParallaxStage, warmLobbyCards } from './views/lobbyView.js';
 import { escapeHtml, normalizeTeam, triggerComicCutin, triggerComicPop } from './views/coreHelpers.js';
 
 const loaders = {
@@ -34,7 +34,8 @@ function load(id) {
 
 function prefetch(id) {
   if (document.body.classList.contains('is-auth-gated')) return;
-  if (loaders[id]) load(id).catch(() => {});
+  if (id === 'live') load(id).then(view => view.preloadPlayerAssets()).catch(() => {});
+  else if (loaders[id]) load(id).catch(() => {});
   api.prefetchView(id).catch(() => {});
 }
 
@@ -471,7 +472,10 @@ function bootstrap() {
       await views[id].mount(arg);
       if (token !== navToken || id !== 'lobby' || idleScheduled) return;
       idleScheduled = true;
-      const warm = () => ['tactics', 'cards', 'trade', 'analytics', 'pass', 'prematch'].forEach(prefetch);
+      const warm = () => {
+        if (currentView !== 'lobby' || navigator.connection?.saveData) return;
+        for (const view of ['cards', 'classic']) load(view).catch(() => {});
+      };
       if (window.requestIdleCallback) window.requestIdleCallback(warm, { timeout: 1800 });
       else setTimeout(warm, 900);
     } catch (err) {
@@ -522,6 +526,7 @@ function bootstrap() {
     if (!authCoverActive && ctx.getOnlineUser()) routeFromHash();
   });
   restoreSession();
+  if (!location.hash || location.hash === '#lobby') warmLobbyCards();
 }
 
 document.addEventListener('DOMContentLoaded', bootstrap);

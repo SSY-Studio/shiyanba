@@ -79,7 +79,7 @@ class MangaSpeedlinesOverlay {
   }
 }
 
-function buildPool(initialSnapshot) {
+function buildPool(initialSnapshot, venueId) {
   const renderer = new T.WebGLRenderer({ powerPreference:'high-performance', antialias:true });
   renderer.setPixelRatio(min(1.5,devicePixelRatio));
   renderer.shadowMap.enabled = renderer.info.autoReset = false;
@@ -170,7 +170,43 @@ function buildPool(initialSnapshot) {
     if (!renderer.getContext().isContextLost()) renderer.forceContextLoss();
     if (_pool === p) _pool = null;
   };
+  // Compile both output formats while the render targets are still small.
+  // Include effects that would otherwise compile on the first shot or ultimate.
+  try {
+    rigs.update(.1, 0, arena.getVenue(venueId), RISO_PLATES.dusk.sunDir, ball.position, 1);
+    const culled = [];
+    scene.traverse(o => {
+      if (o.isMesh && o.frustumCulled) {
+        culled.push(o);
+        o.frustumCulled = false;
+      }
+    });
+    for (const mesh of director.getWarmupMeshes()) mesh.visible = true;
+    ftMarkers.visible = true;
+    pipe.setEnabled(false);
+    pipe.render(0);
+    pipe.setEnabled(true);
+    pipe.render(0);
+    director.hideAllEffects();
+    ftMarkers.visible = false;
+    for (const o of culled) o.frustumCulled = true;
+  } catch (error) {
+    p.destroy();
+    throw error;
+  }
   return p;
+}
+
+export async function warmCourt(venueId, signal) {
+  if (_pool || signal.aborted) return;
+  await preloadPlayerAssets();
+  if (window.requestIdleCallback) await new Promise(resolve => requestIdleCallback(resolve, { timeout: 1500 }));
+  if (_pool || signal.aborted || document.hidden) return;
+  const prepared = _pool = buildPool(null, venueId);
+  // A coach can leave the lineup screen without ever starting the game.
+  setTimeout(() => {
+    if (_pool === prepared && !prepared.owner) prepared.destroy();
+  }, 120000);
 }
 
 export class MatchRenderer3D {
@@ -180,18 +216,21 @@ export class MatchRenderer3D {
     this.dribbleOffset = new T.Vector3();
     this.switchFrom = new T.Vector3();
     this.perf = { fps:0, frameMs:0, drawCalls:0 };
+    this.renderScale = 1;
+    this.recoverySamples = 0;
+    this.sampleTime = this.sampleFrames = 0;
     this.frame = { playersScreen:Array.from({length:10},()=>({})),ballScreen:{},perf:this.perf };
     this.resize = () => {
       if (!this.p) return;
       const { camera,pipe,speedlines } = this.p;
       const w = this.container.clientWidth || 2, h = this.container.clientHeight || 2;
+      if (this.w === w && this.h === h) return;
       this.p.liveCamera.aspect = camera.aspect = w/h;
       camera.updateProjectionMatrix();
       this.w = w;
       this.h = h;
       const c = speedlines.canvas;
-      if (w===c.width && h===c.height) return;
-      pipe.resize(w,h);
+      pipe.resize(w,h,this.renderScale);
       c.width = w;
       c.height = h;
     };
@@ -199,8 +238,30 @@ export class MatchRenderer3D {
       this.raf = requestAnimationFrame(this.loop);
       const dt = now>this.last ? (now-this.last)/1000 : 1/60;
       this.last = now;
+      this.adaptResolution(dt);
       this.draw(dt);
     };
+  }
+
+  // Adjust only the 3D buffer after sustained GPU pressure. Leave the HUD,
+  // camera coordinates and simulation at their original resolution and rate.
+  adaptResolution(dt) {
+    if (document.hidden || dt > .5 || this.speed === 0) {
+      this.sampleTime = this.sampleFrames = this.recoverySamples = 0;
+      return;
+    }
+    this.sampleTime += dt;
+    this.sampleFrames++;
+    if (this.sampleTime < 2) return;
+    const fps = this.sampleFrames / this.sampleTime;
+    this.sampleTime = this.sampleFrames = 0;
+    // Require three smooth intervals to avoid toggling quality on borderline GPUs.
+    this.recoverySamples = fps > 57 && this.renderScale < 1 ? this.recoverySamples + 1 : 0;
+    if (fps < 44 && this.renderScale > .75) this.renderScale -= .125;
+    else if (this.recoverySamples >= 3) this.renderScale += .125;
+    else return;
+    this.recoverySamples = 0;
+    this.p.pipe.resize(this.w, this.h, this.renderScale);
   }
 
   async init(initialSnapshot) {
@@ -210,8 +271,9 @@ export class MatchRenderer3D {
     if (ticket!==this.ticket) return;
     const warm = !!_pool;
     _pool?.owner?.dispose();
-    const p = this.p = _pool ||= buildPool(initialSnapshot);
-    const { renderer,scene,pipe,rigs,speedlines,ball } = p;
+    const p = this.p = _pool ||= buildPool(initialSnapshot, this.venueId);
+    this.w = this.h = 0;
+    const { renderer,rigs,speedlines } = p;
     p.owner = this;
     p.director.setSoundMuted(this.soundMuted);
     this.snapElapsed = this.travel = this.arc = 0;
@@ -232,7 +294,6 @@ export class MatchRenderer3D {
       c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
       host.appendChild(c);
     }
-    this.resize();
     this.observer = new ResizeObserver(this.resize);
     this.observer.observe(host);
     window.addEventListener('resize',this.resize);
@@ -240,27 +301,7 @@ export class MatchRenderer3D {
     this.setCameraMode(this.cameraMode);
     this.setPlateMode(this.plateMode);
     this.setRisograph(this.risograph);
-    if (!warm) {
-      // Warm both output formats, including normally hidden effect batches.
-      rigs.update(.1,0,this.venue,RISO_PLATES.dusk.sunDir,ball.position,1);
-      const culled = [];
-      scene.traverse(o=>{
-        if (o.isMesh && o.frustumCulled) {
-          culled.push(o);
-          o.frustumCulled = false;
-        }
-      });
-      for (const mesh of p.director.getWarmupMeshes()) mesh.visible = true;
-      p.ftMarkers.visible = true;
-      pipe.setEnabled(!this.risograph);
-      pipe.render(0);
-      pipe.setEnabled(this.risograph);
-      pipe.render(0);
-      p.director.hideAllEffects();
-      for (const o of culled) o.frustumCulled = true;
-      this.clear();
-    }
-    // Warmup clears the director. Start a reconnected cinematic only afterwards.
+    this.resize();
     if (initialSnapshot) this.applySnapshot(initialSnapshot);
     this.perf.campusDrawCalls = p.arena.getCampusDrawCalls();
     this.draw(0);

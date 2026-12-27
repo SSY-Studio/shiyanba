@@ -123,7 +123,8 @@ export class OnlineHub {
     return 'offline';
   }
 
-  attachOnlineSocket(user, ws) {
+  attachOnlineSocket(user, ws, compact = false) {
+    ws.compactRoom = compact;
     const sockets = this.sockets.get(user.id) ?? new Set();
     sockets.add(ws);
     this.sockets.set(user.id, sockets);
@@ -168,8 +169,10 @@ export class OnlineHub {
 
   pushRoom(room) {
     for (const seat of room.seats) {
-      if (seat.controller === 'human' && this.sockets.has(seat.userId)) {
-        this.pushToUser(seat.userId, 'room:update', this.roomView(room, seat.seat));
+      const sockets = this.sockets.get(seat.userId);
+      if (seat.controller === 'human' && sockets?.size) {
+        const compact = [...sockets].every(ws => ws.compactRoom);
+        this.pushToUser(seat.userId, 'room:update', this.roomView(room, seat.seat, compact));
       }
     }
   }
@@ -319,7 +322,7 @@ export class OnlineHub {
     return room;
   }
 
-  roomView(room, seatIndex) {
+  roomView(room, seatIndex, compact = false) {
     const { roomId, mode, phase, counted, dailyPairCount, venueId, plateMode, rpsRound, rpsResult, rpsDeadlineAt,
       firstPickSeat, currentSeat, pickDeadlineAt, setupDeadlineAt, pool, picks, matchId, settlement } = room;
     const seats = room.seats.map(({ rpsChoice, autoAt, ...seat }) => ({ ...seat, rpsSubmitted: Boolean(rpsChoice) }));
@@ -327,7 +330,8 @@ export class OnlineHub {
       roomId, mode, phase, mySeat: seatIndex, counted, dailyPairCount, venueId, plateMode, rpsRound, rpsResult,
       myRpsChoice: room.seats[seatIndex].rpsChoice, rpsDeadlineAt, firstPickSeat, currentSeat,
       pickDeadlineAt, setupDeadlineAt, aiPending: phase === 'draft' && automated(seats[currentSeat]),
-      pool, picks, seats, matchId, settlement, serverNow: this.now(),
+      pool: compact ? pool.map(player => player.id) : pool,
+      picks, seats, matchId, settlement, serverNow: this.now(),
     });
   }
 
@@ -518,7 +522,7 @@ export class OnlineHub {
       default: fail('未知房间操作');
     }
     const initialSnapshot = this.advanceRoom(room);
-    const view = this.roomView(room, seat.seat);
+    const view = this.roomView(room, seat.seat, data.compact === true);
     return initialSnapshot ? { ...view, initialSnapshot } : view;
   }
 

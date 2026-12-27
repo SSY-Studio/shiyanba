@@ -1,6 +1,6 @@
 import '../styles/classic.css';
 import { POSITIONS, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, LNSY_VENUES, SHIYAN_24, getUltimateForPlayer } from '@shared/basketball-constants.js';
-import { escapeHtml as esc, normalizePlayer, PLAY_DIAGRAMS, triggerComicPop } from './helpers.js';
+import { cardThumbnail, escapeHtml as esc, normalizePlayer, PLAY_DIAGRAMS, triggerComicPop } from './helpers.js';
 import { api, connectOnlineSocket } from '../api/client.js';
 import { courtSfx } from '../audio/courtSoundEngine.js';
 
@@ -334,7 +334,7 @@ function duel(room, venue, plate, show) {
     </section>`;
 }
 
-const art = (p) => `<img draggable="false" src="${esc(p.art)}" alt="">`;
+const art = (p) => `<img draggable="false" decoding="async" src="${esc(cardThumbnail(p.art))}" alt="">`;
 
 function rosterStrip(seat, players, last, turn) {
   return `<section class="pick-strip side-${Number(!seat.mine)}${turn ? ' is-turn' : ''}">
@@ -907,6 +907,7 @@ function createRoomController(root, { solo, user, connected, launch, back, repor
       if (!awaitingRoster && !ids) {
         ids = [...room.me.starterIds, ...room.me.benchIds];
         plan = { ...room.me.tactics };
+        import('../campus/matchRenderer3D.js').then(view => view.warmCourt(venue, signal)).catch(() => {});
       }
       locked ||= room.me.ready;
     }
@@ -1087,9 +1088,7 @@ function createRoomController(root, { solo, user, connected, launch, back, repor
         await api.updateClassicLineup(room.roomId, config);
         if (!signal.aborted) return api.startClassicMatch(room.roomId);
       } else {
-        await onlineAction('lineup', config);
-        if (signal.aborted) return;
-        const result = await onlineAction('ready');
+        const result = await onlineAction('ready', config);
         if (!signal.aborted && !locked && !result?.matchId && room.phase === 'lineup') {
           locked = true;
           paint();
@@ -1329,6 +1328,14 @@ export function createClassicView(root, ctx) {
       }
       room = createRoomController(root, { solo, user, connected: () => connected, launch, back, report });
       room.update(raw);
+      if (next.phase === 'rps') {
+        for (const player of stars) {
+          const image = new Image();
+          image.fetchPriority = 'low';
+          image.src = cardThumbnail(player.art);
+        }
+      }
+      ctx.prefetch('live');
     }
 
     function connect() {

@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { WS_CLIENT_COMMANDS as commands, WS_SERVER_EVENTS as events } from '../../../shared/protocol.js';
 import { fail } from '../db/store.js';
 import { authenticate } from '../engine/onlineAuth.js';
+import { snapshotDelta } from './snapshotDelta.js';
 
 function reject(socket, status) {
   socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -18,16 +19,22 @@ function matchSeat(game, hub, userId) {
 }
 
 export function matchSockets(server, manager, { db, onlineHub } = {}) {
+  // Both seats receive the same simulation event. Retain only the latest pair.
+  const frames = new WeakMap();
   const wss=new WebSocketServer({
     noServer:true,maxPayload:64*1024,
-    perMessageDeflate:{serverNoContextTakeover:true,threshold:1024,zlibDeflateOptions:{level:1}},
+    perMessageDeflate: {
+      serverNoContextTakeover: true, serverMaxWindowBits: 13, threshold: 512,
+      zlibDeflateOptions: { level: 1, memLevel: 5 },
+    },
   });
   server.on('upgrade', (request, socket, head) => {
-    const path = request.url.split('?', 1)[0];
+    const [path, query] = request.url.split('?', 2);
+    const compact = new URLSearchParams(query).get('compact') === '1';
     if (path === '/ws/online' && onlineHub) {
       const user = authenticate(db, request, onlineHub);
       if (!user) return reject(socket, 401);
-      return wss.handleUpgrade(request, socket, head, ws => onlineHub.attachOnlineSocket(user, ws));
+      return wss.handleUpgrade(request, socket, head, ws => onlineHub.attachOnlineSocket(user, ws, compact));
     }
     const route = /^\/ws\/match\/([a-zA-Z0-9_-]+)$/.exec(path);
     const game = route && manager.get(route[1]);
@@ -40,14 +47,41 @@ export function matchSockets(server, manager, { db, onlineHub } = {}) {
       seatSide = matchSeat(game, onlineHub, user.id);
       if (!seatSide) return reject(socket, 403);
     }
-    wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws, request, game, seatSide, online));
+    wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws, request, game, seatSide, online, compact));
   });
 
-  wss.on('connection', (ws, request, game, seatSide, online) => {
+  function encodeFrame(game, previous, current) {
+    const cached = frames.get(game);
+    if (cached?.current === current && cached.previous === previous) return cached.message;
+    const delta = snapshotDelta(previous, current);
+    let message = null;
+    if (!delta) message = JSON.stringify({ type: events.SNAPSHOT, payload: current });
+    else if (Object.keys(delta.state).length || Object.keys(delta).length > 1) {
+      message = JSON.stringify({ type: events.DELTA, payload: delta });
+    }
+    frames.set(game, { previous, current, message });
+    return message;
+  }
+
+  wss.on('connection', (ws, request, game, seatSide, online, compact) => {
+    let previous;
     function send(type,payload) {
       if (ws.readyState!==WebSocket.OPEN) return;
-      if (ws.bufferedAmount>2**20 && type===events.SNAPSHOT && !game.completed) return;
-      ws.send(JSON.stringify({type,payload}));
+      if (type !== events.SNAPSHOT || game.completed) {
+        if (game.completed) {
+          frames.delete(game);
+          previous = null;
+        }
+        ws.send(JSON.stringify({ type, payload }));
+        return;
+      }
+      if (ws.bufferedAmount > 64 * 1024) {
+        previous = null;
+        return;
+      }
+      const message = previous ? encodeFrame(game, previous, payload) : JSON.stringify({ type, payload });
+      if (compact) previous = payload;
+      if (message) ws.send(message);
     }
     const listeners=new Map(Object.values(events).map(type=>[type,payload=>send(type,payload)]));
     const disposed=()=>ws.close(1001,'League reset');
@@ -57,6 +91,7 @@ export function matchSockets(server, manager, { db, onlineHub } = {}) {
     game.on('matchError',error);
     ws.on('close',()=>{
       for (const [type,fn] of listeners) game.off(type,fn);
+      if (!game.listenerCount(events.SNAPSHOT)) frames.delete(game);
       game.off('disposed',disposed);
       game.off('matchError',error);
     });

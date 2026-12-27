@@ -13,6 +13,7 @@ import { initPlayerBody, resolveCollisions, steerPlayer, triggerKnockdown } from
 import { computePlayerRating } from '../src/engine/report.js';
 import { deflateRawSync } from 'node:zlib';
 import { API_ENDPOINTS, WS_CLIENT_COMMANDS as cmd,WS_SERVER_EVENTS as evt } from '../../shared/protocol.js';
+import { applySnapshotDelta } from '../../shared/snapshotDelta.js';
 import { createCourtBossServer } from '../src/app.js';
 import { openDatabase } from '../src/db/database.js';
 import { team,roster } from '../src/db/store.js';
@@ -350,6 +351,40 @@ function connect(matchId) {
   };
   return {ws,wait,send,frames};
 }
+
+test('compact sockets reconstruct the live state and rebase on substitution, reconnect and final', async t => {
+  const { matchId } = await request('/match/start', { speed: 1 });
+  const game = api.matchManager.get(matchId);
+  clearInterval(game.timer);
+  const live = connect(matchId + '?compact=1');
+  t.after(() => live.ws.terminate());
+  const snapshot = () => JSON.parse(JSON.stringify(game.snapshot()));
+  const first = await live.wait(evt.SNAPSHOT);
+  let state = first;
+  for (let n = 0; n < 8; n++) {
+    const start = live.frames.length;
+    game.tick();
+    const delta = await live.wait(evt.DELTA, () => true, start);
+    const previous = state;
+    const prior = JSON.stringify(previous);
+    state = applySnapshotDelta(state, delta);
+    assert.equal(JSON.stringify(previous), prior);
+    assert.deepEqual(state, snapshot());
+    assert.ok(JSON.stringify(delta).length < prior.length / 2);
+  }
+  assert.ok(first.clock > state.clock);
+  const incoming = first.homeBench[0].id;
+  const sub = live.send({ type: cmd.SUBSTITUTE, outPlayerId: first.players[0].id, inPlayerId: incoming });
+  assert.deepEqual(await sub(evt.SNAPSHOT), snapshot());
+  const rejoined = connect(matchId + '?compact=1');
+  t.after(() => rejoined.ws.terminate());
+  assert.deepEqual(await rejoined.wait(evt.SNAPSHOT), snapshot());
+  game.simToEnd();
+  for (const client of [live, rejoined]) {
+    assert.deepEqual(await client.wait(evt.SNAPSHOT, s => s.status === 'final'), snapshot());
+    assert.deepEqual((await client.wait(evt.FINAL)).score, game.score);
+  }
+});
 
 test('live REST + 15 Hz WebSocket, coach commands, reconnection, final event and durable stats',async t=>{
   await request('/match/start',{speed:3},400);

@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { api } from '../api/client.js';
-import { escapeHtml, normalizeTeam, triggerComicCutin, triggerComicPop } from './coreHelpers.js';
+import { cardThumbnail, escapeHtml, normalizeTeam, triggerComicCutin, triggerComicPop } from './coreHelpers.js';
 
 export function mountParallaxStage({ wordmarkEl, heroEl, propEl, heroTilt = -2.4 }) {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -51,6 +51,17 @@ export function mountParallaxStage({ wordmarkEl, heroEl, propEl, heroTilt = -2.4
   };
 }
 
+export function warmLobbyCards() {
+  if (navigator.connection?.saveData) return;
+  import('@shared/basketball-constants.js').then(({ SHIYAN_24 }) => {
+    for (const player of SHIYAN_24.slice(0, 6)) {
+      const image = new Image();
+      image.fetchPriority = 'low';
+      image.src = cardThumbnail(player.art);
+    }
+  }).catch(() => {});
+}
+
 async function mountCardReel(reel, ctx) {
   const track = reel.querySelector('.reel-track');
   const toggle = reel.querySelector('[data-reel="pause"]');
@@ -78,9 +89,20 @@ async function mountCardReel(reel, ctx) {
   ]);
   if (!reel.isConnected) return;
   if (!players.length) throw new Error('暂无球员卡');
-  track.innerHTML = players.map(player => `
+  const visible = Number(getComputedStyle(reel).getPropertyValue('--reel-count')) || 6;
+  track.innerHTML = players.map((player, index) => `
     <button class="card-shell" data-player-id="${escapeHtml(player.id)}"
-      aria-label="在卡库查看 ${escapeHtml(player.nameCn)}">${renderCardFrontHTML(player)}</button>`).join('');
+      aria-label="在卡库查看 ${escapeHtml(player.nameCn)}">${index < visible ? renderCardFrontHTML(player) : ''}</button>`).join('');
+  // Fixed-size shells preserve scroll snapping and keyboard navigation.
+  const upcoming = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      upcoming.unobserve(target);
+      const player = players.find(p => p.id === target.dataset.playerId);
+      target.innerHTML = renderCardFrontHTML(player);
+    }
+  }, { root: track, rootMargin: '0px 25%' });
+  for (const shell of track.querySelectorAll('.card-shell:empty')) upcoming.observe(shell);
   reel.querySelector('.reel-controls').hidden = false;
   syncToggle();
   reel.onclick = (event) => {
@@ -106,6 +128,7 @@ async function mountCardReel(reel, ctx) {
   }, 3200);
   return () => {
     clearInterval(timer);
+    upcoming.disconnect();
     reduced.removeEventListener('change', syncMotion);
   };
 }
@@ -374,6 +397,8 @@ export function createLobbyView(root, ctx) {
 
   async function mount() {
     try {
+      api.getCatalog24().catch(() => {});
+      import('./helpers.js').catch(() => {});
       await ctx.watch(['league'], render);
     } catch (err) {
       root.innerHTML = `
