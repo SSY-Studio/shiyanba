@@ -346,22 +346,34 @@ export function renderAttackZonesSVG(attackZones, { homeName = '主队', awayNam
 }
 
 export function renderShotsHTML(data, names, side = 'all', id = 'all', playerFilter = false) {
-  const selected = filterShots(data.shots, side, id);
+  const allShots = filterShots(data.shots, side, 'all');
+  const selected = id === 'all' ? allShots : filterShots(allShots, side, id);
   const made = selected.filter((s) => s.made).length;
   const threes = selected.filter(isThree);
   const expected = selected.reduce((v, s) => v + shotValue(s), 0);
   const players = new Map();
-  for (const s of filterShots(data.shots, side, 'all')) {
+  for (const s of allShots) {
     const key = s.playerId ?? s.player ?? s.playerName;
-    if (key != null) players.set(String(key), s.playerName || s.name || key);
+    if (key == null) continue;
+    const p = players.get(String(key)) || { name: s.playerName || s.name || key, made: 0, att: 0, pts: 0 };
+    p.att++;
+    if (s.made) {
+      p.made++;
+      p.pts += num(s.points, isThree(s) ? 3 : 2);
+    }
+    players.set(String(key), p);
   }
   return `<div class="pro-shots">
     <section class="pro-block">
       <div class="pro-filters">
         ${[['all', '全部'], ['home', names.homeName], ['away', names.awayName]].map(([key, label]) =>
           `<button data-shot-side="${key}" aria-pressed="${key === side}">${esc(label)}</button>`).join('')}
-        ${playerFilter ? `<select aria-label="筛选投篮球员" id="shot-player"><option value="all">全部球员</option>
-          ${[...players].map(([key, name]) => `<option value="${esc(key)}" ${key === id ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>` : ''}
+        ${playerFilter ? `<select aria-label="筛选投篮球员" id="shot-player" class="comic-select"
+          data-select-variant="ink" data-select-size="compact" data-select-badge="球员" data-select-tone="blue"
+          data-select-menu-title="SHOT FILTER · 筛选投篮球员">
+          <option value="all" data-meta="${allShots.length}投" data-sub="查看全场筛选范围内的全部出手分布">全部球员</option>
+          ${[...players].map(([key, p]) => `<option value="${esc(key)}" ${key === String(id) ? 'selected' : ''}
+            data-meta="${p.made}/${p.att}" data-sub="命中率 ${pct(p.made, p.att)}% · 得分 ${p.pts}">${esc(p.name)}</option>`).join('')}</select>` : ''}
       </div>
       ${renderHalfCourtShotMapSVG(data.shots, { filterSide: side, filterPlayerId: id })}
       <div class="pro-shot-key"><span class="positive">● 命中 ${made}</span><span class="negative">× 未中 ${selected.length - made}</span>

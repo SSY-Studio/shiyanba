@@ -1,4 +1,5 @@
 import { COURT_SIM, PHYSICS_SIM } from '../../../shared/basketball-constants.js';
+import { WS_SERVER_EVENTS as events } from '../../../shared/protocol.js';
 import { clamp, getFatigueMultiplier } from './tacticsMath.js';
 
 export const { tickHz: TICK_HZ, tickIntervalMs: TICK_INTERVAL_MS, playerRadius: PLAYER_RADIUS } = PHYSICS_SIM;
@@ -23,12 +24,30 @@ export function initPlayerBody(player) {
     ballHand:'R', action:'idle_ready', defRole:null, hasBall:false, contactBump:null, staggerTicks:0,
     targetX:0, targetZ:0,
     screenBraceTicks:0, bumpCooldown:0, boxoutWins:0, celebrateTicks:0,
+    knockdownTicks:0, knockdownTotalTicks:0, getUpTicks:0, getUpTotalTicks:0, knockdownKind:null, knockdownDir:null,
   });
 }
 
 export function steerPlayer(a, x, z, action = a.action, pace = 1) {
   if (a.bumpCooldown > 0 && --a.bumpCooldown < 5) a.contactBump = null;
   if (a.screenBraceTicks > 0) a.screenBraceTicks--;
+  a.maxSpeed = a.baseSpeed * getFatigueMultiplier(a.stamina ?? 100) * Math.max(1, pace);
+  if (a.knockdownTicks > 0 || a.getUpTicks > 0) {
+    const down = a.knockdownTicks > 0;
+    if (down) a.knockdownTicks--;
+    else a.getUpTicks--;
+    a.action = down ? 'knockdown' : 'get_up';
+    a.y = a.ax = a.az = 0;
+    a.vx *= down ? 0.72 : 0.5;
+    a.vz *= down ? 0.72 : 0.5;
+    if (down && a.vx * a.vx + a.vz * a.vz < 0.0025) a.vx = a.vz = 0;
+    integrate(a);
+    return;
+  }
+  if (a.knockdownKind !== null) {
+    clearKnockdown(a);
+    if (action === 'get_up' || action === 'knockdown') action = 'idle_ready';
+  }
   if (a.celebrateTicks > 0) {
     a.celebrateTicks--;
     action = 'celebrate';
@@ -42,7 +61,6 @@ export function steerPlayer(a, x, z, action = a.action, pace = 1) {
   }
   a.action = action;
   const planted = action === 'set_screen';
-  a.maxSpeed = a.baseSpeed * getFatigueMultiplier(a.stamina ?? 100) * Math.max(1, pace);
   const dx = x - a.x, dz = z - a.z, d2 = dx * dx + dz * dz;
   const speed = a.maxSpeed * Math.min(1, pace);
   // Desired velocity falls linearly inside the braking radius. Bound the vector,
@@ -61,6 +79,10 @@ export function steerPlayer(a, x, z, action = a.action, pace = 1) {
   a.az = az;
   a.vx = planted ? a.vx * 0.35 : a.vx + ax * dt;
   a.vz = planted ? a.vz * 0.35 : a.vz + az * dt;
+  integrate(a);
+}
+
+function integrate(a) {
   limitSpeed(a);
   a.x = clamp(a.x + a.vx * dt, -limitX, limitX);
   a.z = clamp(a.z + a.vz * dt, -limitZ, limitZ);
@@ -76,18 +98,20 @@ function limitSpeed(a) {
   a.vz *= f;
 }
 
-const heights = { screen:1.2, body_bump:1.15, boxout:1.1, block:2.8 };
-const labels = { screen:'挡拆!!', body_bump:'对抗!!', boxout:'卡位!', block:'大帽!!' };
+const heights = { screen:1.2, body_bump:1.15, boxout:1.1, block:2.8, knockdown:0.45, elbow:1.45 };
+const labels = { screen:'挡拆!!', body_bump:'对抗!!', boxout:'卡位!', block:'大帽!!', knockdown:'倒地!!', elbow:'铁肘!!' };
 
 export function emitContact(g, kind, actor, target, intensity) {
   if (g.contacts.length === maxContacts) g.contacts.shift();
-  g.contacts.push({
+  const impact = {
     id:`cnt_${++g.contactId}`, kind, x:round((actor.x + target.x) * 0.5), y:heights[kind],
     z:round((actor.z + target.z) * 0.5), intensity:round(intensity), label:labels[kind],
     actorId:actor.id, targetId:target.id, side:actor.side,
-  });
+  };
+  g.contacts.push(impact);
   g.contactExpiry.push(g.physicsTick + contactTicks);
   if (g.contactExpiry.length > maxContacts) g.contactExpiry.shift();
+  g.emit?.(events.CONTACT_EVENT, impact);
 }
 
 function bump(p, dx, dz, kind, intensity) {
@@ -98,7 +122,33 @@ function bump(p, dx, dz, kind, intensity) {
   limitSpeed(p);
 }
 
+export function clearKnockdown(p) {
+  p.knockdownTicks = p.knockdownTotalTicks = p.getUpTicks = p.getUpTotalTicks = 0;
+  p.knockdownKind = p.knockdownDir = null;
+}
+
+export function triggerKnockdown(g, actor, target, kind, { duration = 20, pushSpeed = 3.0, contactKind } = {}) {
+  const dx = target.x - actor.x, dz = target.z - actor.z;
+  const distance = Math.hypot(dx, dz);
+  const facing = Number.isFinite(actor.facing);
+  const nx = distance >= 0.01 ? dx / distance : facing ? Math.sin(actor.facing) : g.play?.dir || 1;
+  const nz = distance >= 0.01 ? dz / distance : facing ? Math.cos(actor.facing) : 0;
+  const cKind = contactKind ?? (kind === 'elbow' ? 'elbow' : 'knockdown');
+  target.knockdownTicks = target.knockdownTotalTicks = clamp(Math.round(duration), 16, 24);
+  target.getUpTicks = target.getUpTotalTicks = 9;
+  target.knockdownKind = kind;
+  target.knockdownDir = { x: round(nx), z: round(nz) };
+  target.staggerTicks = target.celebrateTicks = 0;
+  target.hasBall = false;
+  target.y = 0;
+  target.action = 'knockdown';
+  bump(target, nx * pushSpeed, nz * pushSpeed, cKind, 1);
+  emitContact(g, cKind, actor, target, 1);
+  resolveCollisions(g.bodies);
+}
+
 export function recoil(g, actor, target, kind) {
+  if (target.knockdownTicks || target.getUpTicks) return;
   const dx = target.x - actor.x, dz = target.z - actor.z;
   const scale = 2.4 / Math.max(0.01, Math.hypot(dx, dz));
   target.staggerTicks = 9;
@@ -109,14 +159,12 @@ export function recoil(g, actor, target, kind) {
 }
 
 function contact(g, a, d, d2) {
-  if (a.bumpCooldown || d.bumpCooldown) return;
+  if (a.bumpCooldown || d.bumpCooldown || a.knockdownKind || d.knockdownKind) return;
   const play = g.play;
   const norm = d2 ? 1 / Math.sqrt(d2) : 0;
   const nx = norm ? (d.x - a.x) * norm : play.dir, nz = (d.z - a.z) * norm;
   if (a.action === 'set_screen' && d2 < 0.98 ** 2 && d === play.screenTarget) {
     const power = clamp(0.56 + (a.strength - (d.ratings.def + d.ratings.ath) * 0.5) / 70, 0, 1);
-    d.staggerTicks = 7 + Math.round(6 * power);
-    d.action = 'screen_hit_stagger';
     a.screenBraceTicks = 6;
     d.vx *= 0.15;
     d.vz *= 0.15;
@@ -125,6 +173,13 @@ function contact(g, a, d, d2) {
     play.screenHit = true;
     g.advanced[a.side].screenContacts++;
     emitContact(g, 'screen', a, d, power);
+    if (power >= 0.74 && g.rand() < 0.24) {
+      triggerKnockdown(g, a, d, 'screen_hit', { duration: 16, pushSpeed: 2.6, contactKind: 'knockdown' });
+      return true; // Knockdown already separated all bodies.
+    } else {
+      d.staggerTicks = 7 + Math.round(6 * power);
+      d.action = 'screen_hit_stagger';
+    }
   } else if (a.hasBall && !play.driveContact && d2 < 0.92 ** 2 && play.dir * a.x > 5 && Math.abs(a.z) < 4.5 &&
     (a.action === 'dribble_drive' || a.action === 'post_up' || a.action === 'dunk')) {
     const edge = a.ratings.fin + a.strength - d.ratings.def - d.strength;
@@ -191,8 +246,8 @@ export function resolveCollisions(players, g) {
         if (dx > 0.98 || dx < -0.98) continue;
         const dz = b.z - a.z, d2 = dx * dx + dz * dz;
         if (!pass && g && d2 < 0.98 ** 2 && a.side !== b.side) {
-          if (a.side === g.possession) contact(g, a, b, d2);
-          else contact(g, b, a, d2);
+          const separated = a.side === g.possession ? contact(g, a, b, d2) : contact(g, b, a, d2);
+          if (separated) continue;
         }
         if (d2 >= min2) continue;
         const distance = Math.sqrt(d2);

@@ -51,16 +51,8 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-.comic-select {
-  background: var(--ink);
-  color: var(--paper);
-  border: 3px solid var(--paper);
-  box-shadow: 4px 5px 0 var(--ink-deep);
-  padding: 8px 14px;
-  font: 400 16px/1.1 var(--font-display);
-  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .bc-scoreboard {
@@ -322,7 +314,7 @@
 .pro-stat .lead-away { background: var(--red); color: var(--paper); }
 .pro-stat .pro-split { margin-top: 6px; }
 .pro-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
-.pro-filters button, .pro-filters select {
+.pro-filters > button {
   color: var(--ink-muted);
   background: var(--ink-row);
   border: 1px solid var(--ink-hover);
@@ -330,9 +322,9 @@
   padding: 7px 10px;
   font: 400 14px/1.1 var(--font-display);
 }
-.pro-filters select { margin-left: auto; max-width: 100%; }
-.pro-filters button[aria-pressed="true"] { background: var(--accent); color: var(--ink); }
-.pro-filters button:hover, .pro-filters select:hover { border-color: var(--accent); }
+.pro-filters .comic-select-wrap { margin-left: auto; max-width: 100%; }
+.pro-filters > button[aria-pressed="true"] { background: var(--accent); color: var(--ink); }
+.pro-filters > button:hover { border-color: var(--accent); }
 .pro-shot-key { flex-wrap: wrap; font: 600 15px var(--font-num); margin-top: 10px; }
 .pro-shot-key .positive { color: var(--dv-rate-good); }
 .pro-shot-key .negative { color: var(--dv-rate-low); }
@@ -431,8 +423,8 @@
   .pro-block { padding: 10px; }
   .pro-kpis { grid-template-columns: repeat(3, 1fr); }
   .pro-kpis b { font-size: 20px; }
-  .pro-legend, .pro-filters button { font-size: 13px; }
-  .pro-legend b, .pro-filters button { padding-inline: 6px; }
+  .pro-legend, .pro-filters > button { font-size: 13px; }
+  .pro-legend b, .pro-filters > button { padding-inline: 6px; }
   .pro-xpts > div { padding: 7px; }
   .pro-xpts b { font-size: 21px; }
   .pro-node b { font-size: 11px; }
@@ -446,6 +438,5 @@
   .bc-quarter-strip { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; padding: 4px; }
   .bc-body { padding: 12px 8px; }
   .bc-tabs { padding-inline: 4px; }
-  .bc-tab, .pro-filters button, .pro-filters select { min-height: 40px; }
-  .match-select-bar, .comic-select { max-width: 100%; }
+  .bc-tab, .pro-filters > button { min-height: 40px; }
 }

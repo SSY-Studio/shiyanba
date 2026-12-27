@@ -8,7 +8,9 @@ import { UltimateDirector3D } from './ultimateDirector3D.js';
 
 const { PI, sin, cos, max, min, abs } = Math, { clamp } = T.MathUtils;
 const gold = 0xffd34d, ink = 0x0d1430, paper = 0xfbf0d9;
-const tones = { screen: gold, body_bump: 0xf2452b, boxout: paper, block: 0x38bdf8 };
+const tones = { screen: gold, body_bump: 0xf2452b, boxout: paper, block: 0x38bdf8, knockdown: 0xe2311f, elbow: 0xe8ae3d };
+const ftSlots = [[11.15,-2.55],[11.15,2.55],[10.1,-2.55],[10.1,2.55],[9.05,2.55],[8.2,0]];
+const ftEnd = (ft, sign) => ft?.dir || (ft?.side ? ft.side==='away' ? -1 : 1 : sign);
 const A = new T.Vector3(), B = new T.Vector3(), stamp = new T.Object3D(), color = new T.Color();
 const canvas = () => document.createElement('canvas');
 const flat = g => g.rotateX(-PI/2);
@@ -96,6 +98,10 @@ function buildPool(initialSnapshot) {
   ball.add(new T.Mesh(sphere,sticker(ink,.014)));
   const shadow = add(flat(new T.CircleGeometry(.16,20)),basic(ink,{ transparent:true, depthWrite:false }));
   const floor = { polygonOffset:true, polygonOffsetFactor:-3, polygonOffsetUnits:-8 };
+  const ftMarkers = add(flat(new T.PlaneGeometry(.075,1)),basic(paper,{
+    ...floor,transparent:true,opacity:.55,depthWrite:false,
+  }),6);
+  ftMarkers.visible = false;
   const decal = g => add(flat(g),basic(gold,floor));
   const dash = ring(.6,.062,64);
   dash.setIndex(Array.from(dash.index.array).filter((_,i)=>i%24<15));
@@ -125,7 +131,7 @@ function buildPool(initialSnapshot) {
   const liveCamera = camera.clone(), liveBall = new T.Vector3();
   liveCamera.ball = liveBall;
   const p = { renderer,scene,camera,arena,pipe,rigs,speedlines,ball,shadow,target,pick,lane,hoops,bases,
-    director,liveCamera,liveBall,
+    director,liveCamera,liveBall,ftMarkers,
     ripple,impacts,bursts,hitColors,slips,focus:new T.Vector3(),from:new T.Vector3(),to:new T.Vector3() };
   p.lost = e => {
     e.preventDefault();
@@ -154,16 +160,6 @@ function buildPool(initialSnapshot) {
     _pool = null;
   };
   return p;
-}
-
-function clear(p) {
-  p.director.skip();
-  p.slips.visible = p.target.visible = p.ripple.visible = p.lane.visible = p.pick.visible = false;
-  for (const o of p.impacts) o.visible = false;
-  for (const batch of p.bursts) batch.visible = false;
-  p.speedlines.update(2);
-  p.arena.triggerNetSwish(A,0);
-  p.pipe.clear();
 }
 
 export class MatchRenderer3D {
@@ -207,6 +203,7 @@ export class MatchRenderer3D {
     p.director.setSoundMuted(this.soundMuted);
     this.snapElapsed = this.travel = this.arc = 0;
     this.players = rigs.players;
+    this.ftShooter = null;
     for (const player of this.players) player.reset();
     this.carrier = this.players[0];
     this.dribbleOffset = new T.Vector3();
@@ -230,7 +227,6 @@ export class MatchRenderer3D {
     this.setCameraMode(this.cameraMode);
     this.setPlateMode(this.plateMode);
     this.setRisograph(this.risograph);
-    if (initialSnapshot) this.applySnapshot(initialSnapshot);
     if (!warm) {
       // Warm both output formats, including normally hidden effect batches.
       rigs.update(.1,0,this.venue,RISO_PLATES.dusk.sunDir,ball.position,1);
@@ -241,15 +237,21 @@ export class MatchRenderer3D {
           o.frustumCulled = false;
         }
       });
-      for (const mesh of p.director.fx.all) mesh.visible = true;
+      for (const mesh of p.director.getWarmupMeshes?.() || p.director.fx.all) mesh.visible = true;
+      p.ftMarkers.visible = true;
+      const camel = this.find('s21') || this.players[0];
+      camel.setHeadMorph('camel');
       pipe.setEnabled(!this.risograph);
       pipe.render(0);
       pipe.setEnabled(this.risograph);
       pipe.render(0);
-      p.director.fx.hide();
+      camel.setHeadMorph(null);
+      p.director.hideAllEffects?.() || p.director.fx.hide();
       for (const o of culled) o.frustumCulled = true;
-      clear(p);
+      this.clear();
     }
+    // Warmup clears the director. Start a reconnected cinematic only afterwards.
+    if (initialSnapshot) this.applySnapshot(initialSnapshot);
     this.perf.campusDrawCalls = p.arena.getCampusDrawCalls();
     this.draw(0);
     this.perf.initMs = performance.now()-start;
@@ -259,6 +261,19 @@ export class MatchRenderer3D {
     this.raf = requestAnimationFrame(this.loop);
   }
 
+  clear() {
+    const p = this.p;
+    this.ftResultKey = null;
+    this.ftCaromDir = 0;
+    p.director.skip();
+    p.slips.visible = p.target.visible = p.ripple.visible = p.lane.visible = p.pick.visible = p.ftMarkers.visible = false;
+    for (const o of p.impacts) o.visible = false;
+    for (const batch of p.bursts) batch.visible = false;
+    p.speedlines.update(2);
+    p.arena.triggerNetSwish(A,0);
+    p.pipe.clear();
+  }
+
   dispose(opts={}) {
     this.ticket = null;
     const p = this.p;
@@ -266,11 +281,11 @@ export class MatchRenderer3D {
       cancelAnimationFrame(this.raf);
       this.observer.disconnect();
       window.removeEventListener('resize',this.resize);
-      clear(p);
+      this.clear();
       p.renderer.domElement.remove();
       p.speedlines.canvas.remove();
       this.seen.clear();
-      this.prevSnap = this.snap = this.p = p.owner = this.players = this.carrier = null;
+      this.prevSnap = this.snap = this.p = p.owner = this.players = this.carrier = this.ftShooter = null;
     }
     if (opts?.hard && _pool && !_pool.owner) _pool.destroy();
   }
@@ -278,7 +293,7 @@ export class MatchRenderer3D {
   setVenue(id) {
     this.venueId = id;
     if (!this.p) return;
-    clear(this.p);
+    this.clear();
     for (const player of this.players) player.resetMotion();
     this.prevSnap = null;
     const v = this.venue = this.p.arena.getVenue(id), b = this.ball;
@@ -329,6 +344,14 @@ export class MatchRenderer3D {
     if (this.fastSkip) this.skipUltimateVfx();
     if (s.players) this.carrier = p.rigs.sync(s,b,first);
     else if (b.carrierId!=null) this.carrier = this.find(b.carrierId);
+    const play = s.playContext, prevPlay = this.prevSnap?.playContext;
+    const ft = play?.phase==='free_throw' ? play.freeThrow : null;
+    const ftCarom = play?.phase==='rebound_battle' && prevPlay?.phase==='free_throw' && prevPlay.freeThrow;
+    if (play?.phase!=='rebound_battle') this.ftCaromDir = 0;
+    if (ft && prevPlay?.phase!=='free_throw' && this.cameraMode==='broadcast' && p.liveCamera.aspect<1)
+      this.tracking = false;
+    if (ft || ftCarom) this.hold = 0;
+    this.ftShooter = ft ? this.find(ft.shooterId) : null;
     for (const c of s.contacts || []) this.triggerContactVfx(c);
     this.ball = b;
     if (b.state!=='dribble') this.dribbleId = null;
@@ -337,20 +360,45 @@ export class MatchRenderer3D {
     this.arc = b.state===prev.state ? 4*(b.arcHeight||0)*((b.progress||0)-(prev.progress||0))**2 : 0;
     p.from.copy(p.liveBall);
     world(this.venue,b.x??0,b.y??1,b.z??0,p.to);
-    if (b.state==='shot' && (b.progress>=.999 || abs(abs(b.x)-12.425)<.01 && abs(b.z)<.01 && abs(b.y-3.05)<.01))
+    // Result snapshots keep progress at 1 while the ball drops or kicks off the iron.
+    if (ft?.stage!=='result' && b.state==='shot' &&
+        (b.progress>=.999 || abs(abs(b.x)-12.425)<.01 && abs(b.z)<.01 && abs(b.y-3.05)<.01))
       rim(this.venue,b.targetX??b.x??this.sign,p.to);
+    if (ftCarom) {
+      // A faster playback speed can skip the first rebound sample.
+      this.ftCaromDir = ftEnd(ftCarom,this.sign);
+      rim(this.venue,this.ftCaromDir,p.from);
+      this.arc = 4*(b.arcHeight||0)*(b.progress||0)**2;
+    }
     if (first) p.from.copy(p.to);
     // A reconnect may receive the in-flight snapshot without the original
     // match:ultimate message. Never replay the same sequence after a skip.
     const active = s.activeUltimate;
     if (active?.ultEventId && active.ultEventId!==this.lastUltimateId && !this.fastSkip)
       this.triggerUltimateVfx(active);
-    if (!this.isUltimateActive()) this.indicators(s.playContext);
+    if (ft?.stage==='result') this.triggerFreeThrowResult(play,ft.lastResult);
+    else if (ftCarom) this.triggerFreeThrowResult(prevPlay,'miss');
+    if (!ft || ft.stage==='prep') this.ftResultKey = null;
+    if (!this.isUltimateActive()) this.indicators(play);
   }
 
   indicators(play) {
-    const { lane,pick,target } = this.p, v = this.venue, b = this.ball;
-    target.visible = b.state==='shot'||b.state==='pass'||b.state==='rebound';
+    const { lane,pick,target,ftMarkers } = this.p, v = this.venue, b = this.ball;
+    ftMarkers.visible = play?.phase==='free_throw';
+    if (ftMarkers.visible) {
+      const sign = ftEnd(play.freeThrow,this.sign);
+      stamp.rotation.set(0,v.alongX ? 0 : PI/2,0);
+      for (let i=0; i<ftSlots.length; i++) {
+        const slot = ftSlots[i];
+        world(v,sign*slot[0],.029,slot[1],stamp.position);
+        // Extend beyond the selection rings so chalk stays visible under feet.
+        stamp.scale.set(1,1,i===5 ? 1.72 : 1.34);
+        stamp.updateMatrix();
+        ftMarkers.setMatrixAt(i,stamp.matrix);
+      }
+      ftMarkers.instanceMatrix.needsUpdate = true;
+    }
+    target.visible = play?.freeThrow?.stage!=='result' && (b.state==='shot'||b.state==='pass'||b.state==='rebound');
     if (target.visible) world(v,b.targetX??12.425*this.sign,.045,b.targetZ??0,target.position);
     const s = play?.screenActive, l = play?.passLane;
     pick.visible = !!s;
@@ -384,7 +432,7 @@ export class MatchRenderer3D {
       if (onPhaseChange) this.p.director.subscribe(onPhaseChange);
       return true;
     }
-    clear(this.p);
+    this.clear();
     this.lastUltimateId = event?.ultEventId;
     this.hold = this.shake = this.punch = 0;
     const p = this.p;
@@ -406,6 +454,15 @@ export class MatchRenderer3D {
     this.p?.director.setSoundMuted(this.soundMuted);
   }
 
+  spawnImpact(position,tone,power) {
+    const o = this.p.impacts[this.hit++%this.p.impacts.length];
+    o.visible = true;
+    o.startedAt = performance.now();
+    o.power = power;
+    o.color.setHex(tone);
+    o.position.copy(position);
+  }
+
   triggerContactVfx(c) {
     if (!this.p || !c || this.isUltimateActive()) return;
     if (c.id!=null) {
@@ -413,17 +470,15 @@ export class MatchRenderer3D {
       this.seen.add(c.id);
       if (this.seen.size>100) this.seen.delete(this.seen.values().next().value);
     }
-    const o = this.p.impacts[this.hit++%this.p.impacts.length], f = c.intensity??.65;
-    o.visible = true;
-    o.startedAt = performance.now();
-    o.power = f;
-    o.color.setHex(tones[c.kind]??0xf2452b);
-    world(this.venue,c.x,c.y??1.15,c.z,o.position);
+    const heavy = c.kind==='knockdown' || c.kind==='elbow';
+    const f = heavy ? clamp((c.intensity??1)*(c.kind==='elbow' ? 1.42 : 1.25),1.02,1.48) : c.intensity??.65;
+    world(this.venue,c.x,c.y??1.15,c.z,A);
+    this.spawnImpact(A,tones[c.kind]??0xf2452b,f);
     const a = this.find(c.actorId), b = this.find(c.targetId);
     const dx = (b?.x??c.x)-(a?.x??c.x), dz = (b?.z??c.z)-(a?.z??c.z);
     b?.triggerRecoil(dx||(!dz?this.sign:0),dz,f);
     a?.triggerRecoil(-dx||(!dz?-this.sign:0),-dz,f*.46);
-    if (f>=.72) this.shake = f;
+    if (f>=.72) this.shake = max(this.shake,f*(heavy ? 1.23 : 1));
   }
 
   triggerCutinVfx() {
@@ -433,21 +488,44 @@ export class MatchRenderer3D {
     this.punch = 1;
   }
 
+  triggerFreeThrowResult(play,result) {
+    if (this.fastSkip || this.isUltimateActive() || (result!=='made' && result!=='miss')) return;
+    const ft = play.freeThrow;
+    const key = `${play.foulCall?.id ?? 'ft'}|${ft.shooterId}|${ft.attemptIndex}|${ft.totalAttempts}`;
+    if (this.ftResultKey===key) return;
+    this.ftResultKey = key;
+    this.showRimResult(ftEnd(ft,this.sign),result==='made',{ freeThrow:true });
+  }
+
   triggerShotVfx(e={}) {
     if (!this.p || this.isUltimateActive()) return;
-    const { ripple,slips,arena,ball } = this.p;
+    // A match:shot event can precede the contact snapshot. Only the snapshot
+    // identifies the attempt and distinguishes a dead ball from a live carom.
+    if (this.snap?.playContext?.phase==='free_throw' || e.zone==='ft' || e.isFreeThrow) return;
     const sign = e.side ? e.side==='away'?-1:1 : this.sign;
     const made = e.made!==false, big = e.points>=3||e.buzzerBeater||e.isDunk||e.zone==='dunk';
-    rim(this.venue,sign,ripple.position);
+    this.showRimResult(sign,made,{ big });
+  }
+
+  showRimResult(sign,made,{ big=false,freeThrow=false }) {
+    const { ripple,slips,arena,ball } = this.p;
+    rim(this.venue,sign,A);
+    ripple.position.copy(A);
     ripple.material.color.setHex(made?gold:0xf2452b);
     ripple.visible = true;
     ripple.age = 0;
-    if (this.ball.state==='shot') {
+    if (!freeThrow && this.ball.state==='shot') {
       ball.position.copy(ripple.position);
       this.hold = .064;
     }
-    if (!made) return;
-    arena.triggerNetSwish(ripple.position,big?1.4:1);
+    if (!made) {
+      if (freeThrow) {
+        this.spawnImpact(A,0xf2452b,.9);
+        this.shake = max(this.shake,.35);
+      }
+      return;
+    }
+    arena.triggerNetSwish(A,freeThrow?1.25:big?1.4:1);
     if (big) this.triggerCutinVfx();
     slips.visible = true;
     slips.position.copy(ripple.position);
@@ -511,18 +589,31 @@ export class MatchRenderer3D {
   moveBall(dt,cinemaDt,controlled) {
     const { ball,shadow,rigs,from,to,ripple } = this.p;
     const v = this.venue, sun = RISO_PLATES[this.plateMode].sunDir;
-    const pos = ball.position, c = this.carrier, floor = v.floorY+.121;
+    const pos = ball.position, c = this.ftShooter || this.carrier, floor = v.floorY+.121;
+    const ft = this.snap?.playContext?.freeThrow;
+    const shooting = c?.action==='free_throw_shot';
+    const prep = c?.action==='free_throw_prep';
+    const handBall = (prep || shooting) && (ft?.stage==='prep' || ft?.stage==='release');
+    const down = c?.action==='knockdown' || c?.action==='get_up';
     const phase = abs(cos(PI*(this.phase+=dt*2.5)));
     rigs.update(dt,this.time,v,sun,pos,phase,this.prevSnap,this.snap,this.snapElapsed,cinemaDt);
     this.snapElapsed += dt/max(1,this.speed);
-    if (controlled || this.hold>0 || !c || this.ball.state!=='dribble') this.dribbleId = null;
+    if (controlled || this.hold>0 || !c || down || handBall || this.ball.state!=='dribble') this.dribbleId = null;
     if (controlled) {
       // Keep the live endpoint independent of the director's hand and rim path.
       this.p.liveBall.copy(to);
     } else if (this.hold>0) {
       this.hold-=dt;
       pos.copy(ripple.position);
-    } else if (c && this.ball.state==='dribble') {
+    } else if (handBall) {
+      c.getHandWorldPos(c.ballHand,A);
+      c.getHandWorldPos(c.ballHand==='L'?'R':'L',B);
+      // Center the gather between the palms. Roll off the shooting fingers
+      // before the simulation starts its first free flight interpolation.
+      pos.copy(A).lerp(B,.49*c.ftGather*(1-c.ftLift));
+      pos.y += .042*c.ftGather + .069*c.ftLift;
+      if (prep) pos.y = floor + max(0,pos.y-floor)*c.ftBounce;
+    } else if (c && !down && !shooting && this.ball.state==='dribble') {
       c.getHandWorldPos(c.ballHand,A);
       // Interpolate in the moving carrier's frame, keeping the real bounce height.
       if (this.dribbleId!==c.playerId) {
@@ -544,12 +635,23 @@ export class MatchRenderer3D {
       if (c.action!=='jump_shot' && c.action!=='dunk') pos.y = floor + max(0,A.y-floor)*phase;
     } else {
       const u = min(1,this.travel+=dt*15/max(1,this.speed));
-      pos.lerpVectors(from,to,u);
-      pos.y = max(floor,pos.y+this.arc*u*(1-u));
+      const prevFt = this.prevSnap?.playContext?.freeThrow;
+      if (ft?.stage==='result' && ft.lastResult==='made' && prevFt?.stage==='result' &&
+          prevFt.resultProgress<.7 && ft.resultProgress>.7) {
+        // The floor contact in freeThrowResult falls between ticks 6 and 7.
+        const hit = (.7-prevFt.resultProgress)/(ft.resultProgress-prevFt.resultProgress);
+        world(v,this.ball.targetX??this.ball.x,.24,0,A);
+        if (u<hit) pos.lerpVectors(from,A,u/hit);
+        else pos.lerpVectors(A,to,(u-hit)/(1-hit));
+      } else {
+        pos.lerpVectors(from,to,u);
+        pos.y = max(floor,pos.y+this.arc*u*(1-u));
+      }
     }
     if (!controlled) this.p.liveBall.copy(pos);
-    ball.rotation.x += dt*9;
-    ball.rotation.z += dt*4;
+    const spin = handBall && !controlled ? dt*(1-c.ftGather) : dt;
+    ball.rotation.x += spin*9;
+    ball.rotation.z += spin*4;
     const h = max(0,pos.y-floor), air = clamp(h/4.8,0,1);
     shadow.position.set(pos.x-h*.19*sun.x,v.floorY+.023,pos.z-h*.19*sun.z);
     shadow.scale.setScalar(1-.32*air);
@@ -623,6 +725,15 @@ export class MatchRenderer3D {
       else A.set(x+8.6-k*.8,y+3.9-k*.25,clamp(b.z+off*3,z-d,z+d));
       B.set(b.x-(j?0 : .8),clamp(b.y,y+1.2,y+3.4)+.55,b.z-(j ? .8:0));
       fov = 50;
+    } else if (this.snap?.playContext?.phase==='free_throw' || this.ftCaromDir) {
+      // Follow the arc gently, keeping the floor in view. The shorter L court
+      // needs a more side-on view past the rebounder nearest the basket.
+      const ft = this.snap.playContext.freeThrow, dir = this.ftCaromDir || ftEnd(ft,s);
+      const lift = ft?.stage==='flight' ? .32*sin(PI*(this.ball.progress||0)) : 0;
+      world(v,10.34*dir,1.78+lift,0,B);
+      const d = (j ? 1 : .94)*max(1,.8/c.aspect);
+      A.set(B.x+(j ? -2.9*dir : 9.3)*d, y+1.65+7.85*d, B.z+(j ? 9.3 : 1.3*dir)*d);
+      fov = clamp(360/PI*Math.atan(.46/c.aspect),44,68);
     } else {
       if (j) {
         const pan = clamp((b.x-x)*.21,-3,3);
@@ -698,11 +809,17 @@ export class MatchRenderer3D {
     this.emaFps = max(1,previous + .15*(instantFps-previous));
     perf.fps = Math.round(this.emaFps);
     if (!this.onFrame) return;
-    this.getBallScreenPos();
+    const ballScreen = this.getBallScreenPos();
+    const ftView = this.cameraMode==='broadcast' && (this.ftShooter || this.ftCaromDir);
+    const ballRadius = max(8,this.h*.016);
     for (let i=0; i<10; i++) {
       const p = this.players[i], out = frame.playersScreen[i];
       p.getHeadWorldPos(B).y += .25;
       this.project(B,out);
+      // Nameplates sit just above the projected head. Keep a raised hand or
+      // a low bounce behind the near lane players clear of their labels.
+      if (ftView && ballScreen.visible && abs(out.x-ballScreen.x)<62+ballRadius &&
+          abs(out.y-23-ballScreen.y)<17+ballRadius) out.visible = false;
       out.id = p.playerId;
       out.jerseyNum = p.jerseyNum;
       out.side = p.side;

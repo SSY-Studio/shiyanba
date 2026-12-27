@@ -4,6 +4,7 @@
 
 import { CBA_RULES } from '@shared/basketball-constants.js';
 import { api } from '../api/client.js';
+import { enhanceComicSelects } from './comicSelect.js';
 import { escapeHtml, formatSalary, normalizePlayer, normalizeTeam, triggerComicPop } from './helpers.js';
 
 export function createTradeView(root, ctx) {
@@ -313,11 +314,16 @@ export function createTradeView(root, ctx) {
         <div class="ink-dock" style="padding:16px;">
           <div class="dock-head" style="padding:0 0 10px;margin-bottom:10px;flex-wrap:wrap;">
             <h2 class="dock-title">交易对象球队</h2>
-            <select id="trade-partner-select" class="comic-select" style="padding:5px 10px;font-size:14px;">
+            <select id="trade-partner-select" class="comic-select" aria-label="切换交易对象"
+              data-select-variant="ink" data-select-badge="球队" data-select-tone="blue"
+              data-select-menu-title="TRADE PARTNER · 切换交易对象">
               ${others
                 .map((t) => {
                   const nt = normalizeTeam(t);
-                  return `<option value="${escapeHtml(nt.id)}" ${nt.id === partnerTeam?.id ? 'selected' : ''}>${escapeHtml(nt.nameCn)} (${nt.wins}W-${nt.losses}L)</option>`;
+                  const need = t.teamNeed || t.team_need || t.strategy || '争冠补强';
+                  return `<option value="${escapeHtml(nt.id)}" ${nt.id === partnerTeam?.id ? 'selected' : ''}
+                    data-meta="${nt.wins}W-${nt.losses}L"
+                    data-sub="薪资 ${formatSalary(payrollOf(getTeamPlayers(t)))} · ${escapeHtml(need)}">${escapeHtml(nt.nameCn)}</option>`;
                 })
                 .join('')}
             </select>
@@ -376,14 +382,17 @@ export function createTradeView(root, ctx) {
           <strong class="display" style="font-size:20px;color:var(--accent);">自由球员签约厅 // FREE AGENCY WIRE</strong>
           <div style="font-size:13px;color:var(--ink-muted);">球队当前大名单 ${userPlayers.length} / ${CBA_RULES.maxRosterSize} 人；满员时可选择裁掉一名替补直接签约。</div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <label class="num" style="font-size:12px;color:var(--ink-muted);">可选裁员名额:</label>
-          <select id="fa-waive-select" class="comic-select" style="font-size:14px;padding:6px 10px;">
-            <option value="">不裁员（直接签约）</option>
+        <div class="waive-slot">
+          <select id="fa-waive-select" class="comic-select" aria-label="可选裁员名额"
+            data-select-variant="ink" data-select-badge="裁员" data-select-tone="red"
+            data-select-menu-title="WAIVE SLOT · 可选裁员名额">
+            <option value="" data-meta="保留阵容" data-sub="名单未满 ${CBA_RULES.maxRosterSize} 人可直接签约">不裁员（直接签约）</option>
             ${userBench
               .map(
                 (p) =>
-                  `<option value="${escapeHtml(p.id)}" ${waiveTargetId === p.id ? 'selected' : ''}>裁掉 #${p.num} ${escapeHtml(p.nameCn)} (${p.pos} · ${formatSalary(p.salary)})</option>`
+                  `<option value="${escapeHtml(p.id)}" ${waiveTargetId === p.id ? 'selected' : ''}
+                    data-meta="${escapeHtml(p.pos)} · ${formatSalary(p.salary)}"
+                    data-sub="OVR ${p.ovr} · ${p.age}岁 · 合同 ${p.contractYears}年">#${escapeHtml(p.num)} ${escapeHtml(p.nameCn)}</option>`
               )
               .join('')}
           </select>
@@ -558,6 +567,7 @@ export function createTradeView(root, ctx) {
         });
       });
     }
+    enhanceComicSelects(root);
   }
 
   async function mount(target) {

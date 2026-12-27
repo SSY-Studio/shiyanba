@@ -49,20 +49,36 @@ export function resolveUltimateEyeAnchor(art, fallbackEyeAnchor) {
 const phases = ['omen', 'cutin', 'climax', 'land'];
 const seconds = { omen: 1.15, cutin: 1.45, climax: 2.25, land: 0.95 };
 const phaseMs = (ev, phase) => (ev.durations?.[phase + 'Sec'] ?? seconds[phase]) * 1000;
-const playerLabel = (ev) => `#${esc(ev.jerseyNum)} ${esc(ev.playerName)}`;
-const kindName = (ev) => ev.kind === 'guard' ? '🛡 防守绝技' : '🔥 进攻大招';
+// Older match payloads include pictographs that Smiley Sans cannot render.
+export function cleanHudText(value) {
+  return String(value ?? '').replace(/\u{1F42A}/gu, '★')
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200D\uFE0F]/gu, '').trim();
+}
+
+const escapeHudText = (value) => esc(cleanHudText(value));
+const playerLabel = (ev) => `#${escapeHudText(ev.jerseyNum)} ${escapeHudText(ev.playerName)}`;
+const badgeLabels = { guard: '防守绝技', attack: '进攻大招', awaken: '王牌觉醒', camel: '沙漠突袭' };
+
+function badge(ev, label) {
+  const camel = ev.choreoId === 'desert_camel' || ev.archetype === 'desert_camel' ||
+    ev.outcomeTag === 'camel_score' || ev.outcomeTag === 'camel_miss';
+  const kind = camel ? 'camel' : ev.source === 'coach_awaken' ? 'awaken' : ev.kind === 'guard' ? 'guard' : 'attack';
+  return `<span class="ult-badge-chip is-${kind}">★ ${escapeHudText(label || badgeLabels[kind])}</span>`;
+}
+
 const verdicts = {
   made: '进攻命中', miss: '进攻未果', block: '护筐封盖', beaten: '防守失位',
   steal: '抢断反击', escape: '夹击落空', boxout: '卡位成功', contested: '卡位受阻',
+  camel_score: '沙漠突袭 · 零吹罚', camel_miss: '突袭未果',
 };
 
 function gameContext(ev) {
-  const note = ev.contextNote || '';
+  const note = cleanHudText(ev.contextNote);
   const match = note.match(/^第(\d+)节\s*·\s*([\d.]+)秒\s*·\s*(\d+)\s*[–—-]\s*(\d+)$/);
   const game = match
     ? `<span class="num">Q${match[1]} ${formatClock(match[2])}</span> · ${match[3]}比${match[4]}`
     : esc(note);
-  return [game, ev.triggerReason && `判定：${esc(ev.triggerReason)}`].filter(Boolean).join(' · ');
+  return [game, ev.triggerReason && `判定：${escapeHudText(ev.triggerReason)}`].filter(Boolean).join(' · ');
 }
 
 function applyTheme(root, ev) {
@@ -87,7 +103,7 @@ const outerBurst = burstPoints(27, 495);
 const innerBurst = burstPoints(21, 368);
 
 function cutinPanel(ev, preview) {
-  const chars = [...ev.skillName];
+  const chars = [...cleanHudText(ev.skillName)];
   const dots = preview ? 'ult-preview-dots' : 'ult-live-dots';
   return `
     <div class="ult-panel beat-1">
@@ -101,7 +117,7 @@ function cutinPanel(ev, preview) {
           <polygon points="${innerBurst}" fill="var(--ult-c2)"/>
           <polygon points="${innerBurst}" fill="url(#${dots})"/>
         </svg>
-        <div class="ult-number">#${esc(ev.jerseyNum)}</div>
+        <div class="ult-number">#${escapeHudText(ev.jerseyNum)}</div>
         <div class="ult-hero">
           <div class="ult-echo-color"></div><div class="ult-echo-ink"></div>
           <img src="${esc(ev.art)}" alt=""/>
@@ -113,11 +129,11 @@ function cutinPanel(ev, preview) {
       </div>
       <div class="ult-context">${gameContext(ev)}</div>
       <div class="ult-title" style="--char-count:${chars.length}">
-        <div class="ult-byline"><span class="num">${esc(ev.pos)}</span> ${playerLabel(ev)}</div>
+        <div class="ult-byline"><span class="num">${escapeHudText(ev.pos)}</span> ${playerLabel(ev)}</div>
         <div class="ult-kanji">${chars.map((c, i) =>
           `<span class="ult-kanji-char" style="--char-idx:${i};--char-rot:${i % 2 ? -5 : 5}deg">${esc(c)}</span>`
         ).join('')}</div>
-        <div class="ult-subtitle">${esc(ev.skillEn)}</div>
+        <div class="ult-subtitle">${escapeHudText(ev.skillEn)}</div>
       </div>
     </div>`;
 }
@@ -140,29 +156,28 @@ function runBeats(panel, elapsed = 0) {
 function omenPanel(ev) {
   return `<div class="ult-omen">
     <div class="ult-omen-header">
-      <span>${ev.source === 'coach_awaken' ? '⚡ 王牌觉醒' : kindName(ev)}</span>
-      ${playerLabel(ev)} <span class="num">${esc(ev.pos)}</span>
-      <strong>${esc(ev.skillName)}</strong><small>${esc(ev.skillEn)}</small>
+      ${badge(ev)}
+      ${playerLabel(ev)} <span class="num">${escapeHudText(ev.pos)}</span>
+      <strong>${escapeHudText(ev.skillName)}</strong><small>${escapeHudText(ev.skillEn)}</small>
     </div>
-    <div class="ult-omen-copy"><span>判定：${esc(ev.triggerReason)}</span><span>${esc(ev.omenLine)}</span></div>
+    <div class="ult-omen-copy"><span>判定：${escapeHudText(ev.triggerReason)}</span><span>${escapeHudText(ev.omenLine)}</span></div>
   </div>`;
 }
 
 function climaxPanel(ev) {
   return `<div class="ult-letterbox"></div>
-    <div class="ult-caption">${ev.kind === 'guard' ? '🛡' : '🔥'} ${esc(ev.skillName)} // ${playerLabel(ev)}
-      <span>判定：${esc(ev.triggerReason)}</span>
+    <div class="ult-caption">${badge(ev)} ${escapeHudText(ev.skillName)} // ${playerLabel(ev)}
+      <span class="ult-reason">判定：${escapeHudText(ev.triggerReason)}</span>
     </div>`;
 }
 
 function verdictPanel(ev) {
-  const verdict = verdicts[ev.outcomeTag] || kindName(ev);
   return `<div class="ult-verdict ${ev.success ? 'is-success' : 'is-miss'}" role="status">
-    <div class="ult-result-tag">${ev.side === 'away' ? '客队' : '主队'} · ${esc(verdict)}
-      <span class="num">${esc(ev.statTag)}</span></div>
-    <div class="ult-headline">${esc(ev.outcomeHeadline)}</div>
-    <div class="ult-detail">${esc(ev.outcomeDetail)}</div>
-    ${ev.awakenedShots > 0 ? `<div class="ult-overdrive">★ 王牌觉醒续航 ×${esc(ev.awakenedShots)}</div>` : ''}
+    <div class="ult-result-tag">${ev.side === 'away' ? '客队' : '主队'} · ${badge(ev, verdicts[ev.outcomeTag])}
+      <span class="num">${escapeHudText(ev.statTag)}</span></div>
+    <div class="ult-headline">${escapeHudText(ev.outcomeHeadline)}</div>
+    <div class="ult-detail">${escapeHudText(ev.outcomeDetail)}</div>
+    ${ev.awakenedShots > 0 ? `<div class="ult-overdrive">★ 王牌觉醒续航 ×${escapeHudText(ev.awakenedShots)}</div>` : ''}
   </div>`;
 }
 
@@ -263,7 +278,7 @@ export function createUltimateOverlay(mountContainer) {
     clear();
     root.hidden = false;
     button.hidden = true;
-    stage.innerHTML = `<div class="ult-compact" role="status">⚡ 4× 大招速报 · ${playerLabel(ev)}【${esc(ev.skillName)}】→ ${esc(ev.outcomeHeadline)} (${esc(ev.statTag)})</div>`;
+    stage.innerHTML = `<div class="ult-compact" role="status">${badge(ev, '4× 大招速报')} ${playerLabel(ev)}【${escapeHudText(ev.skillName)}】→ ${escapeHudText(ev.outcomeHeadline)} (${escapeHudText(ev.statTag)})</div>`;
     fadeAfter(1450);
   }
 

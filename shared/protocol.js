@@ -51,28 +51,49 @@ export const API_ENDPOINTS = {
 // playContext includes phase (PLAY_PHASES), stepLabel, offensePlay, defenseScheme, passCount,
 // screenActive (screenerId, screenerName, x, z, targetId, hit) and passLane (fromId, toId,
 // fromX, fromZ, toX, toZ, active). Both overlays are nullable.
-// contacts holds up to four recent impacts. Deduplicate by id for 7 ticks. Each has kind,
+// Phases are transition, setup, screen_action, read_react, finish, rebound_battle and free_throw.
+// During a whistle or free throws both overlays are null. playContext also contains
+// foulCall: null | { id, kind, offenderId, offenderName, victimId, victimName, ftsTotal,
+//   ftsCurrent, ftsMade, labelCn, detailCn, noCall }. Kinds are shooting_foul, bonus_foul,
+//   and_one, charge, reach_in, technical and no_call_camel (only the latter has noCall=true).
+// freeThrow: null | { shooterId, shooterName, side, dir, attemptIndex, totalAttempts,
+//   madeSoFar, stage: 'prep' | 'release' | 'flight' | 'result', lastResult: 'made' | 'miss' | null,
+//   resultProgress: 0..1, attemptResults: ('made' | 'miss' | null)[] }. Attempts are 1-based.
+// Game and shot clocks stop for the whistle and all free_throw stages. Ticks 0–14 are 罚球准备,
+// tick 15 releases the shot and ticks 16–26 continue 罚球出手. At rim contact on tick 27
+// the score and attemptResults[attemptIndex - 1] update together. Each snapshot copies the array.
+// For 10 result ticks (罚球命中 or 罚球偏出), ball.state stays 'shot' with progress=1.
+// Use ball.x/y/z for the net drop or deflection. The next prep clears lastResult and resultProgress.
+// A live final miss skips result, clears freeThrow and starts an 8-tick rebound_battle immediately.
+// contacts holds up to four recent impacts. Deduplicate by id for 7 ticks. Each has kind
+// (screen, body_bump, boxout, block, knockdown or elbow),
 // x, y, z, intensity, label, actorId, targetId and side. Players have ballHand (L/R),
 // nullable contactBump (dx, dz, kind, intensity), rating/rtg (4.5–9.9) and ratingTier (S/A/B/C).
 // publicPlayer.defRole is null on offense and on both benches. Active defenders report
 // 'on_ball' | 'deny' | 'help_shell' | 'drop' | 'chaser' | 'transition', independent of action.
-// The 15 on-court actions are idle_ready, jog, sprint, dribble_drive, crossover, set_screen,
+// The 19 on-court actions are idle_ready, jog, sprint, dribble_drive, crossover, set_screen,
 // screen_hit_stagger, post_up, defensive_slide, closeout_contest, jump_shot, dunk,
-// rebound_boxout, pass and celebrate. Both benches also include ratings.
+// rebound_boxout, pass, celebrate, knockdown, get_up, free_throw_prep and free_throw_shot.
+// knockdownKind is null | 'charge' | 'hard_foul' | 'screen_hit' | 'elbow'. knockdownDir
+// is a horizontal unit vector { x, z } or null. knockdownProgress runs from 0 to 1 for
+// each fall and rise separately and is zero otherwise. Both benches also include ratings.
 // liveAnalytics includes xPts, winProb, momentumSeries (10 s buckets), attackZones,
 // advanced, leadChanges, ties, recentShots (last 24) and tacticalEdge.
 // publicPlayer (including both benches) adds ultId, ultName, ultEn, ultTrigger, ultKind,
 // ultTheme, ultArt, ultReady, awakened (hot > 0), hot, visualProfileId, heightCm, weightKg.
+// A player recovering from a fall has ultReady=false. Free throws also block the coach command.
 // snapshot().activeUltimate is a copy of the current match:ultimate payload or null.
-// match:ultimate is paired with match:cutin. Automatic results are fixed at release,
-// then booked exactly once on arrival at the rim. The payload is:
-// { ultEventId, ultId, kind, archetype, theme, soundId,
+// match:ultimate is paired with match:cutin. Automatic results lock at release and settle
+// at the rim, except a live desert_camel interception which settles immediately.
+// { ultEventId, ultId, kind, archetype, choreoId, theme, soundId, camelRimSign?,
 //   playerId, playerName, playerNameEn, jerseyNum, pos, side, targetId, targetName,
 //   skillName, skillEn, triggerReason, omenLine, art, eyeAnchor, palette,
 //   source: 'auto' | 'coach_awaken', success: boolean, outcomeTag, outcomeHeadline,
 //   outcomeDetail, pointsAwarded, statTag, worldOrigin: [x,y,z], targetPos: [tx,ty,tz],
-//   contextNote, durations: { omenSec: 1.15, cutinSec: 1.45, climaxSec: 2.25,
-//   landSec: 0.95, totalSec: 5.8 }, awakenedShots }
+//   contextNote, durations: { omenSec, cutinSec, climaxSec, landSec, totalSec }, awakenedShots }
+// choreoId selects the signature or role choreography. Durations in seconds default to
+// 1.15/1.45/2.25/0.95/5.8. Only desert_camel sends camelRimSign (+1 home, -1 away)
+// and uses 0.95/1.25/4.4/0.95/7.55 with camel_score or camel_miss.
 // Server -> Client frame types:
 export const WS_SERVER_EVENTS = {
   SNAPSHOT: 'match:snapshot',       // 15Hz real-time state: { matchId, status, clock, quarter, shotClock, score, possession, ball, players[10], homeStats, awayStats, teamFouls, timeouts, momentum, activeTactics, venueId, plateMode, playContext, contacts, liveAnalytics }
@@ -80,6 +101,7 @@ export const WS_SERVER_EVENTS = {
   CUTIN: 'match:cutin',             // Dramatic skill/tactic cut-in banner: { playerId, playerName, jerseyNum, side, skillName, skillEn, desc, art? }
   ULTIMATE: 'match:ultimate',       // Full result and four-stage cinema cues, as above.
   DARE_OFFER: 'match:dare_offer',   // Clutch timeout dare challenge with burning fuse: { dareId, clock, title, description, durationSec, rewardText, riskText }
+  CONTACT_EVENT: 'match:contact_event', // One impact, with the same id and fields as snapshot.contacts.
   SHOT_EVENT: 'match:shot_event',   // Shot + rim VFX: { playerId, side, made, points, zone, courtX, courtZ, swish, buzzerBeater, xPts, contestDist, openCatch, lane }
   FINAL: 'match:final',             // Match finished + full Broadcast Analytics reportId
 };

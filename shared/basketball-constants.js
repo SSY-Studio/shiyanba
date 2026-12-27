@@ -234,10 +234,13 @@ export const PLAYER_ACTIONS = [
   'idle_ready', 'jog', 'sprint', 'dribble_drive', 'crossover', 'set_screen',
   'screen_hit_stagger', 'post_up', 'defensive_slide', 'closeout_contest',
   'jump_shot', 'dunk', 'rebound_boxout', 'pass', 'celebrate',
+  'knockdown', 'get_up', 'free_throw_prep', 'free_throw_shot',
 ];
 
-export const PLAY_PHASES = ['transition', 'setup', 'screen_action', 'read_react', 'finish', 'rebound_battle'];
-export const CONTACT_KINDS = ['screen', 'body_bump', 'boxout', 'block'];
+export const PLAY_PHASES = [
+  'transition', 'setup', 'screen_action', 'read_react', 'finish', 'rebound_battle', 'free_throw',
+];
+export const CONTACT_KINDS = ['screen', 'body_bump', 'boxout', 'block', 'knockdown', 'elbow'];
 
 export const ULTIMATE_RULES = {
   maxPerMatch: 6,
@@ -376,6 +379,7 @@ export function getShiyanPlayer(id) {
 }
 
 const ULTIMATE_PALETTES = {
+  desert: ['#e8ae3d', '#c85024', '#fbf0d9', '#1b1428'],
   lightning: ['#efbd42', '#cf4934', '#fbefd5', '#172447'],
   frost: ['#3863a0', '#81baba', '#f7eed5', '#16284b'],
   flame: ['#ce382b', '#e88b38', '#f9e2ad', '#311e38'],
@@ -386,6 +390,7 @@ const ULTIMATE_PALETTES = {
 
 // Eye anchors are UV coordinates in each cut-out, including its transparent margin.
 const ULTIMATE_ARCHETYPES = {
+  desert_camel: ['PF', 'desert', 'pf', [0.50, 0.24]],
   ankle_break_drive: ['PG', 'lightning', 'pg', [0.48, 0.21]],
   deep_three_arrow: ['SG', 'frost', 'sg', [0.51, 0.28]],
   tomahawk_slam: ['SF', 'flame', 'sf', [0.45, 0.32]],
@@ -396,94 +401,94 @@ const ULTIMATE_ARCHETYPES = {
   iso_bulldoze: ['PG', 'quake', 'rival', [0.46, 0.22]],
 };
 
-function ultimate(id, playerId, archetype, nameCn, nameEn, triggerSummary, omenLine, okHeadline, missHeadline, desc) {
+function ultimate(id, playerId, archetype, nameCn, nameEn, triggerSummary, omenLine, okHeadline, missHeadline, desc, choreoId = archetype) {
   const [role, theme, artwork, anchor] = ULTIMATE_ARCHETYPES[archetype];
   const player = getShiyanPlayer(playerId);
   return [id, {
     id, ...(player && { playerId }), pos: player?.pos ?? role, nameCn, nameEn,
-    kind: archetype === 'chasedown_fortress' ? 'guard' : 'attack',
+    kind: (archetype === 'chasedown_fortress' || archetype === 'desert_camel') ? 'guard' : 'attack',
     ...(playerId === 's01' && { putbackOnAttack: true }),
-    archetype, theme, soundId: theme, palette: ULTIMATE_PALETTES[theme],
+    archetype, choreoId, theme, soundId: theme, palette: ULTIMATE_PALETTES[theme],
     art: player?.art ?? `/assets/ult/ult-${artwork}.webp`, eyeAnchor: player ? [0.5, 0.24] : anchor,
     triggerSummary, omenLine, okHeadline, missHeadline, desc,
   }];
 }
 
-function signature(playerId, ...details) {
-  return ultimate(getShiyanPlayer(playerId).ultId, playerId, ...details);
+function signature(playerId, archetype, choreoId, ...details) {
+  return ultimate(getShiyanPlayer(playerId).ultId, playerId, archetype, ...details, choreoId);
 }
 
 export const ULTIMATE_SKILLS = Object.fromEntries([
-  signature('s01', 'chasedown_fortress', '万金油补防', 'SWISS-ARMY SWAT',
+  signature('s01', 'chasedown_fortress', 'chasedown_swat', '万金油补防', 'SWISS-ARMY SWAT',
     '弱侧补防近筐出手', '哪儿漏人，哪儿就有我。', '补到位，一掌封出！', '补防差了一步',
     '换防时从底角斜插篮下封盖，进攻觉醒时转身冲抢补扣。'),
-  signature('s02', 'deep_three_arrow', '神鬼莫测三分', 'SCHRODINGER THREE',
+  signature('s02', 'deep_three_arrow', 'box_three', '神鬼莫测三分', 'SCHRODINGER THREE',
     '接球远投，关键球优先', '进不进？开箱！', '这箱开出空心三分！', '这回开出了铁',
     '顶着上一次打铁的余音再次起跳，出手时连替补席都屏住了呼吸。'),
-  signature('s03', 'deep_three_arrow', 'Logo超远穿心', 'LOGO SNIPER DAGGER',
+  signature('s03', 'deep_three_arrow', 'shanxi_gravity', '引力黑洞三分', 'GRAVITY WELL LOGO 3',
     '三分出手，空位或末节优先', '再往后一步，也是射程。', '超远穿心！', '差一点压住弧线',
-    '借掩护把防守人留在弧顶，向中圈撤一步，抬手把球送上高弧线。'),
-  signature('s04', 'ankle_break_drive', '底角高速切入', 'BASELINE EXPRESS',
+    '单曦在中圈 Logo 拔起投出高弧三分。地板上的同心圆环收成引力井，轨道状射程线随之脉动，把防守人拉向中圈。唰，空心入网！'),
+  signature('s04', 'ankle_break_drive', 'baseline_flash', '底角高速切入', 'BASELINE EXPRESS',
     '掩护后或转换中突破', '底线快车，末班发车！', '沿底线直达篮下！', '底线被堵住了',
     '假装在底角等传球，防守人一转头就贴着端线加速，反手挑篮。'),
-  signature('s05', 'iso_bulldoze', '影帝造犯2+1', 'FLOP-MASTER AND-ONE',
+  signature('s05', 'iso_bulldoze', 'tailin_oscar', '影帝造犯2+1', 'FLOP-KING AND-ONE',
     '贴防单打或下半场强攻', '镜头跟上，慢动作要来了。', '扛着对抗打进！', '裁判没吃这套',
-    '骗起防守人再迎着手臂起跳，两分打进还能站上罚球线。'),
-  signature('s06', 'chasedown_fortress', '永动机死亡缠绕', 'IRON-LUNG CLAMPS',
+    '场记板啪地一合，范泰麟虚晃骗起防守人，贴上去造犯规。哨响球进，金色「2+1」星星弹出，他还躺在地上就摆好了罚球姿势。'),
+  signature('s06', 'chasedown_fortress', 'iron_clamp', '永动机死亡缠绕', 'IRON-LUNG CLAMPS',
     '追防篮下或油漆区出手', '你喘了？我才热身。', '绕过掩护照样盖！', '追到最后还是慢了',
     '连续绕过两道掩护，从持球人的盲侧追到篮圈，伸手截下最后一下挑篮。'),
-  signature('s07', 'symphony_dime', '节拍器穿针引线', 'METRONOME DIME',
+  signature('s07', 'symphony_dime', 'haoxuan_metronome', '24秒死神节拍', 'SHOT-CLOCK METRONOME',
     '两次传球后助攻或接应', '一、二，跑！', '踩着拍子得分！', '终结慢了半拍',
-    '用两次变速让协防错开脚步，卡着队友起步的节奏把球塞进空隙。'),
-  signature('s08', 'symphony_dime', '背身陀螺拉杆', 'SPIN-CYCLE SCOOP',
+    '复古 LED 方块进攻钟悬在空中，从 24 秒开始倒数。李昊轩用犹豫步晃停对手，突然提速。金色节拍条随运球节奏起伏，横贯全场。下一拍，击地妙传或急停跳投。'),
+  signature('s08', 'symphony_dime', 'spin_scoop', '背身陀螺拉杆', 'SPIN-CYCLE SCOOP',
     '连续传导后分球或终结', '先别猜，我还能再转。', '转出一条得分线！', '转晕了自己',
     '背身接球后转过肩膀，空中收腹拉杆，补防扑来就把球递给后插上的队友。'),
-  signature('s09', 'chasedown_fortress', '禁区排球钉板帽', 'VOLLEYBALL SPIKE BLOCK',
+  signature('s09', 'chasedown_fortress', 'mabo_spike', '禁区禁飞钉板帽', 'NO-FLY BACKBOARD SWAT',
     '对手近筐出手时协防', '板上这块方框，归我管。', '一掌钉上篮板！', '指尖擦过了空气',
-    '等球离开对方指尖再蹬地起跳，张开手掌，把上升中的球压回篮板。'),
-  signature('s10', 'stepback_dagger', '左手重炮轰筐', 'SOUTHPAW CANNON',
+    '篮板亮起红金色「NO-FLY」激光网格。马博追身跃起，一掌将对手的上篮钉在玻璃上，裂纹从掌印向四周炸开。'),
+  signature('s10', 'stepback_dagger', 'southpaw_cannon', '左手重炮轰筐', 'SOUTHPAW CANNON',
     '贴防或五外时后撤跳投', '右边是假动作，左边才开火。', '左手重炮命中！', '炮弹砸在后沿',
     '右脚急停，撤出半个身位，左手从防守人反侧快速拔起。'),
-  signature('s11', 'tomahawk_slam', '逆风曼巴时刻', 'COMEBACK MAMBA',
+  signature('s11', 'tomahawk_slam', 'comeback_slam', '逆风曼巴时刻', 'COMEBACK MAMBA',
     '快攻、空切或扣篮', '分差还在？再冲一次。', '迎着人群砸进！', '追分强攻弹出',
     '反击中直奔篮圈，扛住最后一道回防，把全队追分的希望扣进这次出手。'),
-  signature('s12', 'ankle_break_drive', '小打大脚踝终结', 'GIANT-SLAYER ANKLEBREAK',
+  signature('s12', 'ankle_break_drive', 'yanfei_shatter', '碎地双变向', 'SHATTER CROSSOVER',
     '贴防、掩护或快攻中突破', '重心这么高，借过一下。', '大个子还在原地！', '长臂封住了空当',
-    '先向大个子的前脚试探，再连续换手压低突破，在补防落地前挑篮。'),
-  signature('s13', 'putback_quake', '硬汉铁壁卡位', 'FORTRESS BOX-OUT',
+    '杜彦霏连续两次变向，脚下的硬木地板碎裂，木块向上迸飞。锯齿状漫画闪电在换防大个子的脚踝间炸开，对手一屁股坐倒，他已挑篮得手。'),
+  signature('s13', 'putback_quake', 'fortress_putback', '硬汉铁壁卡位', 'FORTRESS BOX-OUT',
     '前场板或胶着时近筐强攻', '这块地板，我先站的。', '卡死身位再补进！', '顶住人却没压住球',
     '背靠对手守住篮板落点，双手接球，落地不运直接拔起。'),
-  signature('s14', 'stepback_dagger', '无解连珠干拔', 'MIC-DROP JUMPER',
+  signature('s14', 'stepback_dagger', 'rhythm_jumper', '无解连珠干拔', 'MIC-DROP JUMPER',
     '迎着贴防或五外干拔', '单曦，看好这球。', '急停干拔，应声入网！', '连珠断在篮沿',
     '连续两次试探都用同样的节奏，第三拍突然撤步，迎着指尖干拔。'),
-  signature('s15', 'tomahawk_slam', '拒传球一条龙', 'NO-PASS ISO KING',
+  signature('s15', 'tomahawk_slam', 'coast_tomahawk', '拒传球一条龙', 'NO-PASS ISO KING',
     '转换反击或直冲篮下', '传球键？早卸了。', '一人包办整条快攻！', '这球或许该传',
     '从后场一路加速，忽略两侧举起的手，跨过罚球线收球单臂劈扣。'),
-  signature('s16', 'symphony_dime', '心有灵犀空接', 'TELEPATHY ALLEY-OOP',
+  signature('s16', 'symphony_dime', 'telepathy_oop', '心有灵犀空接', 'TELEPATHY ALLEY-OOP',
     '连续传球后助攻或终结', '眼神对上了，往天上看！', '默契连线兑现！', '空中差了半个手掌',
     '瞄着底角却把球抛向篮圈上方，等弱侧队友掠过防守完成空中接力。'),
-  signature('s17', 'putback_quake', '几何学高打板', 'GEOMETRY BANK SHOT',
+  signature('s17', 'putback_quake', 'geometry_bank', '几何学高打板', 'GEOMETRY BANK SHOT',
     '二次进攻或内线强起', '入射角算好了。', '擦过方框正中篮心！', '少算了一点旋转',
     '抓下前场板后侧身躲开长臂，把球抛向篮板高处，借反弹绕过封盖。'),
-  signature('s18', 'symphony_dime', '左手高位发牌机', 'LEFTY POINT-CENTER',
+  signature('s18', 'symphony_dime', 'point_center', '左手高位发牌机', 'LEFTY POINT-CENTER',
     '多次传导后策应或出手', '底线那位，接牌！', '左手发出一张好牌！', '最后一张没接稳',
     '高位接球举过头顶，左手手腕一抖把球送到反跑路线，遇到放空就自己投。'),
-  signature('s19', 'ankle_break_drive', '场边满血快攻', 'HYDRATION FASTBREAK',
+  signature('s19', 'ankle_break_drive', 'hydration_break', '场边满血快攻', 'HYDRATION FASTBREAK',
     '快攻起速或借掩护突破', '水瓶盖拧好，我先走了！', '一口水换一条快攻！', '冲过头了',
     '从边线突然提速，先用身体护住球，再迈出大步把球送过回防人的指尖。'),
-  signature('s20', 'ankle_break_drive', '上帝之手梦幻步', 'HAND OF GOD EUROSTEP',
+  signature('s20', 'ankle_break_drive', 'messi_phantom', '幽灵欧洲步', 'PHANTOM EUROSTEP',
     '贴防或快攻中变向突破', '盯着左手？脚步已经过去了。', '梦幻步穿过人墙！', '指尖的魔术失灵了',
-    '低运球诱使防守人下手，欧洲步左右错开两名补防，最后一刻换手轻挑。'),
-  signature('s21', 'tomahawk_slam', 'SIUUU平筐战斧', 'AIR CR7 TOMAHAWK',
-    '快攻、攻筐或起跳扣篮', '准备好一起喊了吗？', 'SIUUU！战斧劈扣！', '篮圈把球弹了回来',
-    '大步冲进油漆区，腾空把球拉到脑后，越过补防的手臂砸向篮圈。'),
-  signature('s22', 'stepback_dagger', '张开双臂绝杀球', 'ARMS-WIDE BUZZER BEATER',
+    'Messi 体前变向，左右各留下一道半透明的水墨残影。两名防守人各扑一边，双双摔倒。他踏着欧洲步滑到篮下，指尖轻挑入筐。'),
+  signature('s21', 'desert_camel', 'desert_camel', '沙漠骆驼', 'DESERT CAMEL',
+    '对手持球进攻或快攻时铁肘断球反击两分', '裁判闭眼，沙漠骆驼启动！', '沙漠骆驼！零吹罚肘击快攻两分 + SIUUU！', '骆驼变身冲太猛，扣篮弹出！',
+    '头部变身3D沙漠骆驼，铁肘放倒进攻球员却不被判罚，顺势断球推进完成两分球并跑到场边做经典SIUUU庆祝。'),
+  signature('s22', 'stepback_dagger', 'bellingham_buzzer', '压哨冰封绝杀', 'BUZZER-BEATER FREEZE',
     '贴身防守或拉开后的跳投', '先把庆祝的位置留出来。', '球进，双臂展开！', '双臂只好收回去',
-    '读着倒计时慢运两拍，撤步让过封盖。球穿网的瞬间，双臂已经张开。'),
-  signature('s23', 'chasedown_fortress', '扫荡漂移大帽', 'DRIFTING CHASEDOWN',
+    'Bellingham 翻身跳投，篮板边框随终场蜂鸣亮起红灯。压哨绝杀，篮筐周围的冰晶炸成碎片。他张开双臂，冷静得仿佛血管里流着冰水。'),
+  signature('s23', 'chasedown_fortress', 'drift_block', '扫荡漂移大帽', 'DRIFTING CHASEDOWN',
     '近筐出手时横移追帽', '看好后视镜！', '横飞半个禁区封盖！', '漂移过了落点',
     '从弱侧沿斜线滑步，借最后一步的横向速度在空中截住上篮。'),
-  signature('s24', 'putback_quake', '左手一键清场', 'LEFTY RIM CLEARANCE',
+  signature('s24', 'putback_quake', 'lefty_clean', '左手一键清场', 'LEFTY RIM CLEARANCE',
     '拼前场板或近筐二次进攻', '左手一抬，篮下清空。', '单手点进！', '指尖点偏了',
     '右肩抵住卡位人，左手抢在所有人之前触球，顺着反弹直接点向篮圈。'),
   ultimate('ult_role_pg', null, 'ankle_break_drive', '变速穿针', 'CHANGE OF PACE',

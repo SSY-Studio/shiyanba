@@ -1,4 +1,5 @@
 import '../styles/pro-analytics.css';
+import { enhanceComicSelects } from './comicSelect.js';
 import { api } from '../api/client.js';
 import { getShiyanPlayer } from '@shared/basketball-constants.js';
 import { escapeHtml, normalizeAssetUrl } from './coreHelpers.js';
@@ -84,6 +85,7 @@ export function createAnalyticsView(root, ctx) {
         body.querySelector('.pro-table-wrap').scrollLeft = left;
         break;
     }
+    enhanceComicSelects(body);
   }
 
   function render() {
@@ -117,12 +119,16 @@ export function createAnalyticsView(root, ctx) {
         <div class="match-select-bar">
           ${
             history.length
-              ? `<select id="analytics-match-select" class="comic-select" aria-label="选择历史比赛战报">
+              ? `<select id="analytics-match-select" class="comic-select" aria-label="选择历史比赛战报"
+                  data-select-variant="ink" data-select-badge="战报" data-select-tone="accent"
+                  data-select-menu-title="MATCH ARCHIVE · 历史赛后战报">
                   ${history
                     .map((m) => {
                       const mid = m.id || m.matchId;
-                      const label = `${m.label || `DAY ${m.day ?? '-'}`} · ${m.homeTeamName || m.homeName || '主'} ${m.homeScore ?? ''} - ${m.awayScore ?? ''} ${m.awayTeamName || m.awayName || '客'}`;
-                      return `<option value="${escapeHtml(mid)}" ${String(mid) === String(selectedMatchId) ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+                      const label = `${m.homeTeamName || m.homeName || '主'} ${m.homeScore ?? ''} - ${m.awayScore ?? ''} ${m.awayTeamName || m.awayName || '客'}`;
+                      return `<option value="${escapeHtml(mid)}" ${String(mid) === String(selectedMatchId) ? 'selected' : ''}
+                        data-meta="${escapeHtml(m.label || `DAY ${m.day ?? '-'}`)}"
+                        data-sub="${escapeHtml(m.venueName || 'LNSY 赛场')} · 终场技术统计">${escapeHtml(label)}</option>`;
                     })
                     .join('')}
                 </select>`
@@ -199,6 +205,7 @@ export function createAnalyticsView(root, ctx) {
       </div>
     `;
     renderBody();
+    enhanceComicSelects(root);
   }
 
   root.addEventListener('click', (ev) => {

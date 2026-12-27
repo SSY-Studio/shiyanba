@@ -195,6 +195,13 @@
   border-bottom: 3px solid var(--ink-row);
 }
 
+.ink-dock .waive-slot,
+.ink-dock .dock-head > .comic-select-wrap {
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
+
 .dock-title {
   display: flex;
   align-items: center;

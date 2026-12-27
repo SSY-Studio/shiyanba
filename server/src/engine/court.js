@@ -1,8 +1,12 @@
 import { COURT_SIM, PLAY_PHASES } from '../../../shared/basketball-constants.js';
 import { clamp } from './tacticsMath.js';
-import { resolveCollisions, steerPlayer } from './physics.js';
+import { clearKnockdown, resolveCollisions, steerPlayer } from './physics.js';
 
 const { hoopOffsetFromCenter:rim, rimHeight } = COURT_SIM;
+export const FT_PREP_TICKS = 15;
+export const FT_FLIGHT_TICKS = 12;
+export const FT_RESULT_TICKS = 10;
+export const FT_REBOUND_TICKS = 8;
 const formations = {
   horns_pnr:[[4.6,0],[11.8,-6.75],[11.8,6.75],[7.8,-2.5],[7.8,2.5]],
   five_out:[[4.5,0],[7.2,-5.8],[7.2,5.8],[11.9,-6.8],[11.9,6.8]],
@@ -19,6 +23,9 @@ const zone = [[6.4,-2.5],[6.4,2.5],[10.4,-4.6],[10.4,4.6],[11,0]];
 const box = [[7,-3.1],[7,3.1],[10.6,-3.4],[10.6,3.4]];
 const outlets = [[8,-4.6],[8,4.6],[10.6,2.2],[10.6,-2.2],[11.4,0]];
 const crash = [[4.8,-2.8],[5.2,2.8],[11,0],[10.3,-1.6],[10.3,1.6]];
+// Match the height-ranked lane marks so rebounders seal their own side of the key.
+const ftOutlets = [[11.4,-1.1],[11.4,1.1],[9.5,1.6],outlets[0],outlets[1]];
+const ftCrash = [crash[3],crash[4],crash[0],crash[1]];
 const mix = (a,b,t) => a+(b-a)*t;
 const squareDistance = (a,b) => (a.x-b.x)**2 + (a.z-b.z)**2;
 
@@ -59,9 +66,16 @@ export function nearestDefender(a,defense) {
   return nearest;
 }
 
+const standing = a => !a.knockdownTicks && !a.getUpTicks;
+
 function schedulePass(p,slot,start) {
   const from=p.passes.length?p.passes.at(-1).to:p.carrier;
-  if (slot!==from) p.passes.push({from,to:slot,start,end:start+4,x:0,z:0});
+  // A player on the floor cannot receive an early outlet or reversal.
+  const receiver=p.attack[slot];
+  if (receiver.knockdownTicks+receiver.getUpTicks>=start+4-p.age) {
+    slot=p.attack.findIndex(a=>a.slot!==from && standing(a));
+  }
+  if (slot>=0 && slot!==from) p.passes.push({from,to:slot,start,end:start+4,x:0,z:0});
 }
 
 // Slots stay stable through substitutions. Each pass is a real transfer, with
@@ -74,6 +88,11 @@ export function planMovement(g) {
   p.cutSlot=p.offense==='princeton'?2:p.offense==='five_out'?(p.weak<0?1:2):p.handler;
   p.screenTarget=defense[p.cutSlot];
   p.carrier=p.outlet && p.outlet.slot<5?p.outlet.slot:0;
+  if (!standing(attack[p.carrier])) p.carrier=attack.findIndex(standing);
+  if (p.shooter.knockdownTicks+p.shooter.getUpTicks>=p.releaseAt-p.age-4 && !standing(p.shooter)) {
+    p.shooter=attack[p.carrier];
+    p.defender=defense[p.carrier];
+  }
   p.setupAt=Math.floor(p.releaseAt*0.42);
   p.screenAt=Math.floor(p.releaseAt*0.63);
   p.readAt=Math.floor(p.releaseAt*0.81);
@@ -86,14 +105,22 @@ export function planMovement(g) {
     a.boxoutWins=0;
     a.hasBall=false;
     a.y=0;
-    if (!a.celebrateTicks && !a.staggerTicks) a.action='jog';
+    if (a.knockdownKind && standing(a)) clearKnockdown(a);
+    if (!a.celebrateTicks && !a.staggerTicks && standing(a)) a.action='jog';
   }
   // A defender may still be recovering from a screen when his team steals
   // the ball. Wait for his feet to settle before launching the outlet.
   const readyAt=p.age+attack[p.carrier].staggerTicks+1;
   if (p.fast || p.quick) {
-    if (p.releaseAt>8 && readyAt<=p.releaseAt-5) schedulePass(p,p.shooter.slot,Math.max(readyAt,Math.min(19,Math.floor(p.releaseAt*0.4))));
-    else p.carrier=p.shooter.slot;
+    // A break has only one pass. Delay it until the finisher can catch it.
+    const start=Math.max(readyAt,p.age+p.shooter.knockdownTicks+p.shooter.getUpTicks+1,
+      Math.min(19,Math.floor(p.releaseAt*0.4)));
+    if (p.releaseAt>8 && start<=p.releaseAt-5) schedulePass(p,p.shooter.slot,start);
+    else if (standing(p.shooter)) p.carrier=p.shooter.slot;
+    else {
+      p.shooter=attack[p.carrier];
+      p.defender=defense[p.carrier];
+    }
   } else {
     const five=p.offense==='five_out';
     const first=five && p.carrier!==0 && p.scheme!=='zone_23'?0:
@@ -151,7 +178,7 @@ function readHelp(p) {
   let receiver=null, best=1.8**2;
   for (let i=0;i<5;i++) {
     const wing=p.attack[i];
-    if (wing===carrier || wing.x*p.dir<7 || (tagged && wing!==weakCorner)) continue;
+    if (wing===carrier || !standing(wing) || wing.x*p.dir<7 || (tagged && wing!==weakCorner)) continue;
     if (iso) {
       const role=isoRole(p,i);
       if (role!==1 && role!==4) continue;
@@ -316,8 +343,13 @@ function spaceAttack(p) {
 
 function offenseStep(p,i) {
   const a=p.attack[i], dir=p.dir, stage=p.phaseIndex;
-  const x=a.targetX*dir, z=a.targetZ, dist2=(a.x-x)**2+(a.z-z)**2;
   const set=!p.fast && !p.quick;
+  if (set && p.offense==='iso_clutch' && i!==p.ace) {
+    // Recover the weak-side running lane first, even after a fall in the backcourt.
+    if (a.z*p.weak>-2.2 && stage>=1) a.targetX=Math.min(a.targetX,a.x*dir+1.5);
+    if (p.scheme==='full_press' && stage>=1) a.targetZ=-p.weak*Math.max(3.2,-p.weak*a.targetZ);
+  }
+  const x=a.targetX*dir, z=a.targetZ, dist2=(a.x-x)**2+(a.z-z)**2;
   let action='jog', pace=1;
   if (stage===0 || (stage===1 && !a.hasBall && dist2>9)) {
     action='sprint';
@@ -572,11 +604,28 @@ function defenseStep(p,i,ball,onBall) {
 
 function reboundStep(p,a,i,defense) {
   const dir=p.dir, jump=p.age-p.releaseAt;
-  const spot=defense?outlets[i]:crash[i];
-  let x=spot[0]*dir, z=spot[1], boxout=defense?i>=2:i>=3, pace=1;
-  if (!defense && i===2) {
-    boxout=a!==p.shooter && a.x*dir>8.5;
-    if (!boxout) { x=7.2*dir; z=a.z<0?-5.6:5.6; }
+  const lanes=defense?p.carom?.laneDefense:p.carom?.laneOffense;
+  let x,z,boxout,pace=1;
+  if (lanes) {
+    const rank=lanes.indexOf(i);
+    const spot=defense?ftOutlets[rank]:ftCrash[rank];
+    x=spot?spot[0]*dir:a.x;
+    z=spot?spot[1]:a.z;
+    boxout=rank>=0 && rank<(defense?3:2);
+  } else {
+    const spot=defense?outlets[i]:crash[i];
+    x=spot[0]*dir;
+    z=spot[1];
+    boxout=defense?i>=2:i>=3;
+    // When a guard contests at the rim, the low wings of a 2–3 zone
+    // seal their own blocks instead of crossing through the landing area.
+    if (defense && (i===2 || i===3) && p.scheme==='zone_23' && p.spot.zone==='rim' && p.defender.slot<2) z=-z;
+    // A guard caught on the wrong block exits along the near sideline first.
+    if (defense && i<2 && a.x*dir>10 && a.z*z<0 && Math.abs(a.z)<3.8) z=-z;
+    if (!defense && i===2) {
+      boxout=a!==p.shooter && a.x*dir>8.5;
+      if (!boxout) { x=7.2*dir; z=a.z<0?-5.6:5.6; }
+    }
   }
   if (defense) a.defRole=boxout?'help_shell':'deny';
   let action;
@@ -591,7 +640,7 @@ function reboundStep(p,a,i,defense) {
     if (p.carom && a===p.rebounder) {
       x=p.carom.x;
       z=p.carom.z;
-      a.y=0.76*Math.sin(Math.PI*(p.age-p.caromAt)/5);
+      a.y=0.76*Math.sin(Math.PI*(p.age-p.caromAt)/p.carom.ticks);
       boxout=true;
     }
     const dist2=(a.x-x)**2+(a.z-z)**2;
@@ -616,10 +665,102 @@ function flight(b,state,x,y,z,tx,ty,tz,t,arc) {
   b.progress=t;
 }
 
+const ftDefense = [[11.15,-2.55],[11.15,2.55],[9.05,2.55],[5.2,-2.2],[5.2,2.2]];
+const ftOffense = [[10.10,-2.55],[10.10,2.55],[4.5,-0.8],[4.5,0.8]];
+const tallestFirst = (a,b) => b.heightCm-a.heightCm || b.slot-a.slot;
+
+function placeAtLine(a,dir,x,z,action,role) {
+  a.x=dir*x;
+  a.z=z;
+  a.facing=Math.atan2(dir*rim-a.x,-z);
+  a.y=a.vx=a.vz=a.ax=a.az=0;
+  a.action=action;
+  a.defRole=role;
+  a.hasBall=false;
+}
+
+export function layoutFreeThrow(g, lineupChanged=false) {
+  const p=g.play, ft=p.freeThrow, {dir,shooter,tick}=ft;
+  p.phaseIndex=6;
+  p.phase='free_throw';
+  if (ft.stage==='result') {
+    ft.resultProgress=coord(clamp(ft.resultTick/(FT_RESULT_TICKS-1),0,1));
+  } else {
+    ft.stage=tick<FT_PREP_TICKS?'prep':tick===FT_PREP_TICKS?'release':'flight';
+  }
+  const prep=ft.stage==='prep';
+  placeAtLine(shooter,dir,8.2,0,prep?'free_throw_prep':'free_throw_shot',null);
+  shooter.hasBall=prep;
+  if (ft.stage==='release' || ft.stage==='flight') {
+    shooter.y=0.08*Math.sin(Math.PI*(tick-FT_PREP_TICKS+1)/(FT_FLIGHT_TICKS+1));
+  }
+  // Non-shooters stay on their marks until a substitution changes the lineup.
+  if (!ft.laneDefense || lineupChanged) {
+    ft.laneDefense=p.defense.toSorted(tallestFirst);
+    ft.laneOffense=p.attack.filter(a=>a!==shooter).sort(tallestFirst);
+    for (let i=0;i<5;i++) {
+      const [x,z]=ftDefense[i];
+      placeAtLine(ft.laneDefense[i],dir,x,z,i<3?'rebound_boxout':'idle_ready',i<3?'help_shell':'deny');
+    }
+    for (let i=0;i<4;i++) {
+      const [x,z]=ftOffense[i];
+      placeAtLine(ft.laneOffense[i],dir,x,z,i<2?'rebound_boxout':'idle_ready',null);
+    }
+  }
+}
+
+function dribble(b,a,dir,tick) {
+  const progress=(tick%6)/6, hand=a.ballHand==='R'?1:-1;
+  const x=a.x+0.22*dir, z=a.z+hand*0.37*dir;
+  flight(b,'dribble',x,0.18+Math.abs(Math.cos(progress*Math.PI))*1.06,z,x,1.24,z,0,0);
+  b.carrierId=a.id;
+  b.progress=progress;
+}
+
+// Keep the completed shot's origin and rim target throughout the follow-through.
+function freeThrowResult(b,ft,hx) {
+  const r=ft.resultProgress;
+  if (ft.lastResult==='made') {
+    b.x=hx;
+    b.z=0;
+    if (r<=0.25) b.y=mix(rimHeight,2.45,r/0.25);
+    else if (r<=0.70) {
+      const u=(r-0.25)/0.45;
+      b.y=mix(2.45,0.24,u*u);
+    } else {
+      const u=(r-0.70)/0.30;
+      b.y=0.24+0.41*Math.sin(u*Math.PI*0.85);
+      b.x=hx-ft.dir*0.12*u;
+    }
+  } else {
+    b.x=mix(hx,ft.dir*10.8,r);
+    b.z=mix(0,ft.missSide*0.95,r);
+    if (r<=0.30) {
+      const u=r/0.30;
+      b.y=3.08+0.47*Math.sin(u*Math.PI*0.5);
+    } else {
+      const u=(r-0.30)/0.70;
+      b.y=mix(3.55,0.24,u*u);
+    }
+  }
+}
+
 export function updateBall(g) {
   const p=g.play, b=g.ball, hx=p.dir*rim, a=p.attack[p.carrier];
-  if (p.carom) {
-    flight(b,'rebound',hx,rimHeight,0,p.carom.x,p.carom.y,p.carom.z,(p.age-p.caromAt)/5,0.65);
+  if (p.freeThrow) {
+    const {stage,shooter,tick}=p.freeThrow;
+    if (stage==='prep') dribble(b,shooter,p.dir,tick);
+    else {
+      const progress=stage==='result'?1:clamp((tick-FT_PREP_TICKS)/FT_FLIGHT_TICKS,0,1);
+      flight(b,'shot',shooter.x,2.35,shooter.z,hx,rimHeight,0,progress,1.75);
+      if (stage==='result') freeThrowResult(b,p.freeThrow,hx);
+    }
+  } else if (p.pendingFreeThrow) {
+    // Hold the dead ball at the rim while the whistle and recovery play out.
+    flight(b,'shot',p.spot.x,2.35,p.spot.z,hx,rimHeight,0,1,1.72);
+  } else if (p.carom) {
+    const {fromY,x,y,z,ticks,arc}=p.carom;
+    flight(b,'rebound',hx,fromY,0,x,y,z,(p.age-p.caromAt)/ticks,arc);
   } else if (p.released) {
     flight(b,'shot',p.spot.x,p.dunk?3.19:2.35,p.spot.z,hx,rimHeight,0,
       (p.age-p.releaseAt)/p.flightTime,p.dunk?0.26:p.three?2.65:1.72);
@@ -628,13 +769,7 @@ export function updateBall(g) {
     flight(b,'pass',pass.x,1.35,pass.z,to.x,1.5,to.z,(p.age-pass.start)/(pass.end-pass.start),0.32);
   } else if (p.inbound && p.age<3) {
     flight(b,'inbound',-p.dir*13.4,1.55,0,a.x,1.25,a.z,p.age/3,0.42);
-  } else {
-    const progress=(p.age%6)/6, hand=a.ballHand==='R'?1:-1;
-    const x=a.x+0.22*p.dir, z=a.z+hand*0.37*p.dir;
-    flight(b,'dribble',x,0.18+Math.abs(Math.cos(progress*Math.PI))*1.06,z,x,1.24,z,0,0);
-    b.carrierId=a.id;
-    b.progress=progress;
-  }
+  } else dribble(b,a,p.dir,p.age);
 }
 
 export function animateCourt(g) {
@@ -643,6 +778,21 @@ export function animateCourt(g) {
   while (g.contactExpiry.length && g.contactExpiry[0]<=g.physicsTick) {
     g.contactExpiry.shift();
     g.contacts.shift();
+  }
+  if (p.freeThrow || p.pendingFreeThrow) {
+    if (p.freeThrow) layoutFreeThrow(g);
+    else {
+      p.phase='finish';
+      p.phaseIndex=4;
+      for (const a of g.bodies) {
+        a.hasBall=false;
+        a.y=0;
+        steerPlayer(a,a.x,a.z,'idle_ready',0.35);
+      }
+      resolveCollisions(g.bodies);
+    }
+    updateBall(g);
+    return;
   }
   p.phaseIndex=p.carom?5:p.released?4:p.fast || p.quick?(p.age<p.setupAt?0:3)
     :p.age<p.setupAt?0:p.age<p.screenAt?1:p.age<p.readAt?2:3;
@@ -677,13 +827,19 @@ export function animateCourt(g) {
   updateBall(g);
 }
 
-export function playContext(p) {
-  const screen=p.screenActive?p.attack[p.screenSlot]:null;
-  const pass=p.pass, receiver=pass?p.attack[pass.to]:null;
-  const stepLabel=p.carom?'篮下卡位 · 拼抢篮板':p.released?(p.dunk?'起跳暴扣':'出手 · 争抢落点')
+export function playContext(p,g) {
+  const ft=p.freeThrow, dead=ft || p.pendingFreeThrow;
+  const screen=!dead && p.screenActive?p.attack[p.screenSlot]:null;
+  const pass=dead?null:p.pass, receiver=pass?p.attack[pass.to]:null;
+  const stepLabel=ft?.stage==='result'?(ft.lastResult==='made'?'罚球命中':'罚球偏出')
+    :ft?(ft.stage==='prep'?'罚球准备':'罚球出手'):dead?'犯规吹罚':p.carom?'篮下卡位 · 拼抢篮板':p.released?(p.dunk?'起跳暴扣':'出手 · 争抢落点')
     :p.kickout?'遭遇夹击 · 分到底角':p.oreb?'前场板 · 二次进攻':p.fast?'抢先快攻'
     :p.scheme==='zone_23' && p.passIndex===2 && p.pass?'横传转移 · 调动联防':labels[p.offense][p.phaseIndex];
   return {phase:p.phase,stepLabel,offensePlay:p.offense,defenseScheme:p.scheme,passCount:p.passCount,
+    foulCall:g.activeFoulCall && g.physicsTick<g.foulCallUntilTick?{...g.activeFoulCall}:null,
+    freeThrow:ft?{shooterId:ft.shooter.id,shooterName:ft.shooter.nameCn,side:ft.side,dir:ft.dir,
+      attemptIndex:ft.attemptIndex,totalAttempts:ft.totalAttempts,madeSoFar:ft.madeSoFar,stage:ft.stage,
+      lastResult:ft.lastResult,resultProgress:ft.resultProgress,attemptResults:ft.attemptResults.slice()}:null,
     screenActive:screen?{screenerId:screen.id,screenerName:screen.nameCn,x:coord(screen.x),z:coord(screen.z),
       targetId:p.screenTarget.id,hit:p.screenHit}:null,
     passLane:pass?{fromId:p.attack[pass.from].id,toId:receiver.id,fromX:coord(pass.x),fromZ:coord(pass.z),

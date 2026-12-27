@@ -5,6 +5,7 @@
 
 import '../styles/match-hud.css';
 import {
+  COURT_SIM,
   OFFENSIVE_PLAYS,
   DEFENSIVE_SCHEMES,
   INTENSITY_LEVELS,
@@ -13,7 +14,8 @@ import {
   ULTIMATE_RULES,
   getUltimateForPlayer,
 } from '@shared/basketball-constants.js';
-import { createUltimateOverlay } from './ultimateOverlay.js';
+import { cleanHudText, createUltimateOverlay } from './ultimateOverlay.js';
+import { enhanceComicSelects, syncComicSelect, closeAllComicSelects } from './comicSelect.js';
 import { MatchRenderer3D } from '../campus/matchRenderer3D.js';
 import '../styles/pro-analytics.css';
 import {
@@ -28,23 +30,97 @@ import {
   ratingTierClass,
   PLAY_DIAGRAMS,
   renderHalfCourtSVG,
-  triggerComicPop,
 } from './helpers.js';
 
-function createOnoBurstSVG(text, isRed = false) {
-  const fill = isRed ? '#e2311f' : '#ffd34d';
-  const txtFill = isRed ? '#fbf0d9' : '#0d1430';
-  const stroke = '#0d1430';
-  const w = Math.max(150, text.length * 24 + 54);
-  return `
-    <svg width="${w}" height="82" viewBox="0 0 220 96" aria-hidden="true">
-      <polygon
-        points="16,48 3,24 42,27 54,4 88,20 116,2 142,22 184,7 182,32 218,36 196,58 214,82 172,76 154,94 118,78 86,94 64,74 18,86 30,62"
-        fill="${fill}" stroke="${stroke}" stroke-width="6" stroke-linejoin="round" />
-      <text x="110" y="57" text-anchor="middle" fill="${txtFill}" stroke="${isRed ? stroke : 'none'}" stroke-width="${isRed ? 6 : 0}" paint-order="stroke fill"
-            font-family="Smiley Sans, ZCOOL QingKe HuangYou, Microsoft YaHei UI, sans-serif" font-size="${Math.min(28, 162 / Math.max(1, text.length))}">${escapeHtml(text)}</text>
-    </svg>
-  `;
+const offenseMeta = { horns_pnr: '挡拆', five_out: '5-OUT', princeton: '传切', iso_clutch: '单打' };
+const defenseMeta = {
+  man_to_man: '盯人', zone_23: '2-3联防', box_one: '一盯四联', switch_all: '换防', full_press: '紧逼',
+};
+const foulLabels = {
+  shooting_foul: '投篮犯规', bonus_foul: '加罚犯规', and_one: '2+1 加罚', technical: '技术犯规',
+  charge: '带球撞人', reach_in: '打手犯规',
+};
+const bodyBump = { text: '对抗!!', tone: 'ink' };
+const contactImpacts = {
+  block: { text: '大帽!!', tone: 'red' },
+  screen: { text: '掩护!', tone: 'gold' },
+  boxout: { text: '卡位!', tone: 'ink' },
+  knockdown: { text: '倒地!', tone: 'red' },
+  elbow: { text: '铁肘!!', tone: 'gold' },
+  body_bump: bodyBump,
+  bump: bodyBump,
+};
+
+const popLabels = {
+  steal: '抢断!!', STL: '抢断!!', block: '大帽!!', BLK: '大帽!!', BOX: '卡位!',
+  boxout: '卡位!', MISS: '未中!', '+2': '命中 +2', '+3': '三分 +3',
+};
+
+function calloutImpact(ev) {
+  const pop = cleanHudText(ev.popText);
+  let text = pop || '高光!!';
+  if (pop.includes('零吹罚')) text = '零吹罚!!';
+  else if (/2\s*\+\s*1|and\s*1/i.test(pop)) text = '2+1!!';
+  else if (Object.hasOwn(popLabels, pop)) text = popLabels[pop];
+  else if (Object.hasOwn(popLabels, ev.category)) text = popLabels[ev.category];
+  const tone = ev.popColor === 'red' || ev.side === 'away' ? 'red'
+    : ['2+1!!', '抢断!!', '零吹罚!!'].includes(text) ? 'gold' : ev.side === 'home' ? 'blue' : 'ink';
+  return { text, tone, key: ev.id };
+}
+
+function shotImpact(ev) {
+  const away = ev.side === 'away';
+  if (ev.buzzerBeater) return { text: '压哨绝杀!!', tone: 'gold' };
+  if (ev.andOne || (ev.foul && Number(ev.points) === 2)) return { text: '2+1!!', tone: 'gold' };
+  if (ev.isDunk) return { text: '暴扣!!', tone: 'gold' };
+  if (Number(ev.points) === 3) return { text: '三分 +3', tone: away ? 'red' : 'gold' };
+  if (ev.swish) return { text: '空心 +2', tone: away ? 'red' : 'blue' };
+  return { text: `命中 +${ev.points || 2}`, tone: away ? 'red' : 'ink' };
+}
+
+function pergolaLane(simX, cameraMode) {
+  if (cameraMode !== 'broadcast' || !Number.isFinite(simX)) return 'center';
+  return simX < -2.2 ? 'left' : simX > 2.2 ? 'right' : 'center';
+}
+
+const burstPoints = '5,46 34,35 13,14 61,26 53,5 90,20 108,4 124,17 155,5 153,20 ' +
+  '203,6 186,27 234,17 208,39 235,50 201,56 225,80 177,67 181,86 145,72 ' +
+  '122,87 103,72 65,86 72,68 20,82 40,59 7,62 27,49';
+
+function advanceFreeThrowTrip(previous, ft, foulCall, quarter) {
+  const total = Math.max(1, Number(ft.totalAttempts ?? foulCall?.ftsTotal ?? 2));
+  const key = foulCall?.id || `${ft.shooterId}:${total}:${quarter}`;
+  const trip = previous?.key === key && previous.total === total ? previous : null;
+  const zeroBased = ft.attemptIndex === 0 || !!trip?.zeroBased;
+  const attempt = zeroBased ? Number(ft.attemptIndex ?? 0) + 1 : Number(ft.attemptIndex || foulCall?.ftsCurrent || 1);
+  const currentIdx = Math.max(1, Math.min(total, attempt));
+  const made = Math.min(currentIdx, Math.max(0, Number(ft.madeSoFar ?? foulCall?.ftsMade ?? trip?.made ?? 0)));
+  const current = currentIdx - 1;
+  const outcomes = trip?.outcomes || Array(total).fill('pending');
+  if (Array.isArray(ft.attemptResults)) {
+    for (let i = 0; i < total; i++) {
+      const value = ft.attemptResults[i];
+      outcomes[i] = value === 'made' || value === 'miss' ? value : 'pending';
+    }
+  } else if (!trip) {
+    // Older snapshots only provide the cumulative count and active attempt.
+    outcomes.fill('miss', 0, current);
+    outcomes.fill('made', 0, made);
+  } else {
+    // The score can arrive on the release tick or together with the next prep.
+    let newMakes = made - trip.made;
+    for (let i = current - 1; i >= trip.currentIdx - 1; i--) {
+      if (outcomes[i] === 'made') continue;
+      outcomes[i] = newMakes > 0 ? 'made' : 'miss';
+      if (newMakes > 0) newMakes--;
+    }
+    if (newMakes > 0) outcomes[current] = 'made';
+  }
+  const outcome = ft.lastResult ?? outcomes[current];
+  const result = ft.stage === 'result' && (outcome === 'made' || outcome === 'miss') ? outcome : null;
+  if (result) outcomes[current] = result;
+  if (outcomes[current] === 'pending') outcomes[current] = 'current';
+  return { key, total, zeroBased, currentIdx, made, outcomes, result };
 }
 
 function moodMeta(mood) {
@@ -83,12 +159,10 @@ export function createLiveMatchView(root, ctx) {
   let lastDrawerPaint = -Infinity;
   let drawerTimer;
   let lastBody = '';
-  let lastContact = -Infinity;
   let rectTime = -Infinity;
   let fpsTime = -Infinity;
   let frameDuration = 0;
   let worldTop = 0;
-  let worldHeight = 0;
   let prevHudState = new WeakMap();
   const contacts = new Set();
   const events = [];
@@ -120,19 +194,24 @@ export function createLiveMatchView(root, ctx) {
   let pbpLines = [];
   let calloutTimer = null;
   let skillCutinTimer = null;
-  let activeSpeech = null; // { playerId, text, expiresAt }
+  const activeBursts = new Map();
+  const recentImpacts = new Map();
+  const seenFouls = new Set();
+  let stripTimer = null;
+  let ftTripState = null;
   const nameplatePool = new Map();
-  let speechEl = null;
 
   // Cached DOM references for fast 15Hz / 60fps updates
   let dom = {};
 
   function buildShell() {
     const offOptions = Object.values(OFFENSIVE_PLAYS)
-      .map((p) => `<option value="${escapeHtml(p.id)}">攻 · ${escapeHtml(p.nameCn)}</option>`)
+      .map((p) => `<option value="${escapeHtml(p.id)}" data-meta="${offenseMeta[p.id] || ''}"
+        data-sub="${escapeHtml(p.desc)}">${escapeHtml(p.nameCn)}</option>`)
       .join('');
     const defOptions = Object.values(DEFENSIVE_SCHEMES)
-      .map((d) => `<option value="${escapeHtml(d.id)}">防 · ${escapeHtml(d.nameCn)}</option>`)
+      .map((d) => `<option value="${escapeHtml(d.id)}" data-meta="${defenseMeta[d.id] || ''}"
+        data-sub="${escapeHtml(d.desc)}">${escapeHtml(d.nameCn)}</option>`)
       .join('');
 
     root.innerHTML = `
@@ -140,7 +219,7 @@ export function createLiveMatchView(root, ctx) {
         <!-- 3D LNSY Campus + 4-Plate Risograph Canvas Host -->
         <div class="live-canvas-host" id="live-canvas-host"></div>
 
-        <!-- World-Space Diegetic Callouts (Nameplates, Speech Bubbles, SVG Onomatopoeia) -->
+        <!-- Projected player nameplates only -->
         <div class="live-world-layer" id="live-world-layer"></div>
 
         <!-- Corner-Anchored Diegetic Sports Manga HUD -->
@@ -177,9 +256,15 @@ export function createLiveMatchView(root, ctx) {
               </div>
             </div>
 
-            <div class="hud-phase hud-hide-in-clean" id="hud-phase"><b id="phase-tag"></b><span id="phase-label"></span></div>
+            <div class="hud-status-row hud-hide-in-clean">
+              <div class="hud-phase" id="hud-phase"><b id="phase-tag"></b><span id="phase-label"></span></div>
+              <div class="hud-officiating-strip hud-hide-in-clean" id="hud-officiating-strip" hidden></div>
+            </div>
+            <div class="hud-callout-stack hud-hide-in-clean" id="hud-callout-stack"></div>
             <div class="hud-pbp-feed hud-hide-in-clean" id="hud-pbp-feed"></div>
           </div>
+
+          <div class="hud-pergola-band hud-hide-in-clean" id="hud-pergola-band" aria-live="polite"></div>
 
           <!-- 3.2 Top-Right Minimal Toolbar + 260px Micro-Dotted Live Mini-Stats Drawer -->
           <div class="hud-top-right">
@@ -235,9 +320,6 @@ export function createLiveMatchView(root, ctx) {
             </div>
           </div>
 
-          <!-- 3.3 Mid-Left 3-Tier Stacked Narrative Callout -->
-          <div class="hud-callout-stack hud-hide-in-clean" id="hud-callout-stack"></div>
-
           <!-- Edge Skill Pre-Cast Cut-In Banner -->
           <div id="hud-skill-cutin-slot"></div>
 
@@ -267,8 +349,12 @@ export function createLiveMatchView(root, ctx) {
               </div>
 
               <div class="hud-tactic-toggles">
-                <select id="live-off-select" class="hud-mini-select" aria-label="临场进攻战术">${offOptions}</select>
-                <select id="live-def-select" class="hud-mini-select" aria-label="临场防守策略">${defOptions}</select>
+                <select id="live-off-select" aria-label="临场进攻战术" data-select-variant="ink"
+                  data-select-size="compact" data-select-direction="up" data-select-badge="攻" data-select-tone="red"
+                  data-select-menu-title="OFFENSE PLAYBOOK · 临场进攻战术">${offOptions}</select>
+                <select id="live-def-select" aria-label="临场防守策略" data-select-variant="ink"
+                  data-select-size="compact" data-select-direction="up" data-select-badge="防" data-select-tone="blue"
+                  data-select-menu-title="DEFENSE SCHEME · 临场防守策略">${defOptions}</select>
               </div>
 
               <div class="hud-awaken-preview" id="hud-awaken-preview" title="悬停首发查看大招，点击锁定或取消觉醒人选">
@@ -333,6 +419,8 @@ export function createLiveMatchView(root, ctx) {
       sbShotClock: root.querySelector('#sb-shotclock'),
       sbProgress: root.querySelector('#sb-progress'),
       pbpFeed: root.querySelector('#hud-pbp-feed'),
+      pergolaBand: root.querySelector('#hud-pergola-band'),
+      officiatingStrip: root.querySelector('#hud-officiating-strip'),
       miniStats: root.querySelector('#hud-ministats'),
       msPossA: root.querySelector('#ms-poss-a'),
       msPossB: root.querySelector('#ms-poss-b'),
@@ -385,10 +473,7 @@ export function createLiveMatchView(root, ctx) {
       const [a, b] = row.querySelectorAll('b');
       return { a, b, fill: row.querySelector('.ms-tug-a') };
     });
-    speechEl = document.createElement('div');
-    speechEl.className = 'world-speech';
-    speechEl.hidden = true;
-    dom.worldLayer.appendChild(speechEl);
+    enhanceComicSelects(dom.stageRoot);
     setDrawer('compact');
   }
 
@@ -515,6 +600,7 @@ export function createLiveMatchView(root, ctx) {
       }
     } else {
       dom.drawerBody.innerHTML = html;
+      enhanceComicSelects(dom.drawerBody);
     }
   }
 
@@ -583,7 +669,7 @@ export function createLiveMatchView(root, ctx) {
       }
       socket?.substitute(btn.dataset.liveStarter, selectedBenchId);
       selectedBenchId = null;
-      triggerComicPop('实时换人指令!!', btn.getBoundingClientRect());
+      pushPergolaBurst({ text: '换人!!', tag: '实时换人指令', tone: 'gold' });
       renderRosterCards(latestSnap);
       invalidateRects();
     });
@@ -591,6 +677,7 @@ export function createLiveMatchView(root, ctx) {
     // Camera Mode ('broadcast' | 'vertical' | 'hero')
     root.querySelectorAll('[data-cam]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (cameraMode !== btn.dataset.cam) clearPergola();
         cameraMode = btn.dataset.cam;
         root.querySelectorAll('[data-cam]').forEach((b) => b.classList.toggle('active', b === btn));
         renderer?.setCameraMode(cameraMode);
@@ -641,7 +728,7 @@ export function createLiveMatchView(root, ctx) {
       else {
         tab = 'stats';
         setDrawer('expanded');
-        triggerComicPop('终场后可查看完整战报');
+        pushPergolaBurst({ text: '战报', tag: '终场后开放', tone: 'gold' });
       }
     };
     root.querySelector('#ms-full-report-btn')?.addEventListener('click', openReport);
@@ -686,15 +773,16 @@ export function createLiveMatchView(root, ctx) {
       btn.addEventListener('click', () => {
         const pid = btn.dataset.padOff;
         dom.offSelect.value = pid;
+        syncComicSelect(dom.offSelect);
         socket?.setTactics({ offensePlay: pid });
         renderMiniFormationPad(pid);
       });
     });
 
     // Call Timeout ("叫暂停")
-    root.querySelector('#btn-live-timeout')?.addEventListener('click', (ev) => {
+    root.querySelector('#btn-live-timeout')?.addEventListener('click', () => {
       socket?.callTimeout();
-      triggerComicPop('主帅叫暂停!!', ev.currentTarget.getBoundingClientRect());
+      pushPergolaBurst({ text: '暂停!!', tag: '主帅叫暂停', tone: 'gold' });
     });
 
     // Ace Awakening ("王牌觉醒")
@@ -786,14 +874,14 @@ export function createLiveMatchView(root, ctx) {
 
   function pushPbpLine(side, tag, text) {
     pbpLines.unshift({ side, tag, text });
-    pbpLines = pbpLines.slice(0, 3);
+    pbpLines = pbpLines.slice(0, 2);
     if (!dom.pbpFeed) return;
     dom.pbpFeed.innerHTML = pbpLines
       .map(
         (l) => `
         <div class="hud-pbp-line side-${escapeHtml(l.side || 'home')}${l.tag === '⚡ 大招' ? ' is-ultimate' : ''}">
           <span class="hud-pbp-tag">${escapeHtml(l.tag)}</span>
-          <span>${escapeHtml(l.text)}</span>
+          <span>${escapeHtml(cleanHudText(l.text))}</span>
         </div>`
       )
       .join('');
@@ -805,35 +893,63 @@ export function createLiveMatchView(root, ctx) {
     dom.calloutStack.innerHTML = `
       <div class="callout-3tier">
         <div class="callout-t1 ${side === 'away' ? 'side-away' : ''}">${escapeHtml(category || '战况')}</div>
-        <div class="callout-t2">${escapeHtml(headline || '')}</div>
-        ${detail ? `<div class="callout-t3">${escapeHtml(detail)}</div>` : ''}
+        <div class="callout-t2">${escapeHtml(cleanHudText(headline))}</div>
+        ${detail ? `<div class="callout-t3">${escapeHtml(cleanHudText(detail))}</div>` : ''}
       </div>
     `;
     calloutTimer = setTimeout(() => {
       if (dom.calloutStack) dom.calloutStack.innerHTML = '';
-    }, 3400);
+    }, 2400);
   }
 
-  function spawnWorldOnoBurst(text, worldPos, isRed = false) {
-    if (!dom.worldLayer) return;
-    let sx = window.innerWidth * 0.5;
-    const height = worldHeight || window.innerHeight;
-    let sy = height * 0.38;
-    if (renderer && Array.isArray(worldPos) && worldPos.length >= 3) {
-      const proj = renderer.projectSimToScreen(worldPos[0], worldPos[1], worldPos[2]);
-      if (proj && proj.visible) {
-        sx = Math.max(90, Math.min(window.innerWidth - 90, proj.x));
-        sy = Math.max(40, Math.min(height - 48, proj.y));
-      }
+  function removeBurst(lane) {
+    const active = activeBursts.get(lane);
+    if (!active) return;
+    clearTimeout(active.timer);
+    active.el.remove();
+    activeBursts.delete(lane);
+    invalidateRects();
+  }
+
+  function clearPergola() {
+    for (const lane of activeBursts.keys()) removeBurst(lane);
+    recentImpacts.clear();
+  }
+
+  function pushPergolaBurst({ text, tag, tone = 'ink', simX, key, playerId, playerName }) {
+    if (!dom.pergolaBand) return;
+    text = cleanHudText(text);
+    if (!text) return;
+    const lane = pergolaLane(simX, cameraMode);
+    const sticker = cleanHudText(tag || playerLabel(playerId, playerName, ' · '));
+    const now = performance.now();
+    for (const [id, at] of recentImpacts) {
+      if (now - at >= 350) recentImpacts.delete(id);
     }
+    const signature = `${lane}:${text}:${sticker}`;
+    if (recentImpacts.has(signature) || (key != null && recentImpacts.has(key))) return;
+    recentImpacts.set(signature, now);
+    if (key != null) recentImpacts.set(key, now);
+
+    // Deleting before re-inserting keeps Map order identical to arrival order.
+    removeBurst(lane);
+    if (activeBursts.size >= 2) removeBurst(activeBursts.keys().next().value);
     const el = document.createElement('div');
-    el.className = 'world-ono-burst';
-    el.style.left = `${sx.toFixed(0)}px`;
-    el.style.top = `${sy.toFixed(0)}px`;
-    el.style.setProperty('--r', `${(-1 - Math.random() * 4).toFixed(1)}deg`);
-    el.innerHTML = createOnoBurstSVG(text, isRed);
-    dom.worldLayer.appendChild(el);
-    setTimeout(() => el.remove(), 1180);
+    el.className = `pergola-burst tone-${tone}`;
+    if (lane !== 'center' && latestSnap?.playContext?.freeThrow) el.classList.add('is-at-line');
+    el.dataset.lane = lane;
+    el.innerHTML = `<div class="pergola-print">
+      <svg viewBox="0 0 240 92" preserveAspectRatio="none" aria-hidden="true">
+        ${tone === 'ink' ? `<polygon points="${burstPoints}" fill="none" stroke="var(--paper)" stroke-width="11" stroke-linejoin="round"/>` : ''}
+        <polygon points="${burstPoints}" fill="var(--burst-fill)" stroke="var(--ink)" stroke-width="6" stroke-linejoin="round"/>
+      </svg>
+      <span class="pergola-text${text.length > 4 ? ' is-long' : ''}">${escapeHtml(text)}</span>
+      ${sticker ? `<span class="pergola-tag">${escapeHtml(sticker)}</span>` : ''}
+    </div>`;
+    dom.pergolaBand.append(el);
+    const timer = setTimeout(() => removeBurst(lane), 1250);
+    activeBursts.set(lane, { el, timer });
+    invalidateRects();
   }
 
   function showSkillCutin(ev) {
@@ -978,6 +1094,7 @@ export function createLiveMatchView(root, ctx) {
 
   function onCinemaKey(e) {
     if (e.key !== 'Escape' || !ultimateOverlay?.isBlocking()) return;
+    if (e.target.closest?.('.cs-trigger[aria-expanded="true"]')) return;
     e.stopImmediatePropagation();
     ultimateOverlay.skip();
   }
@@ -1020,6 +1137,7 @@ export function createLiveMatchView(root, ctx) {
       acknowledgeUltimate(ev);
       return;
     }
+    closeAllComicSelects();
     ultimateOverlay.start(ev, {
       onSkip() {
         renderer?.skipUltimateVfx();
@@ -1060,31 +1178,101 @@ export function createLiveMatchView(root, ctx) {
     shots.set(key, shot);
   }
 
-  const contactLabels = {
-    screen: '砰!! 掩护命中', boxout: '卡位!!', bump: '身体对抗!', body_bump: '身体对抗!', block: '火锅大帽!!',
-  };
-
   function trackContacts(snap) {
     for (const contact of snap.contacts || []) {
       if (contact?.id == null || contacts.has(contact.id)) continue;
       contacts.add(contact.id);
       if (contacts.size > 120) contacts.delete(contacts.values().next().value);
-      const label = contact.label || contactLabels[contact.kind] || '对抗!';
+      const impact = Object.hasOwn(contactImpacts, contact.kind) ? contactImpacts[contact.kind] : bodyBump;
+      const label = contact.label || impact.text;
       renderer?.triggerContactVfx?.(contact);
-      if (contact.intensity >= 0.55 || ['screen', 'boxout', 'block'].includes(contact.kind)) {
+      if (contact.intensity >= 0.55 || ['screen', 'boxout', 'block', 'knockdown', 'elbow'].includes(contact.kind)) {
         logEvent({ ...contact, type: 'contact', label });
       }
-      const now = performance.now();
-      if (now - lastContact < 750) continue;
-      lastContact = now;
-      spawnWorldOnoBurst(label, [contact.x, contact.y ?? 1.4, contact.z], contact.kind === 'block');
+      pushPergolaBurst({ ...impact, simX: contact.x, playerId: contact.actorId, key: `contact:${contact.id}` });
     }
   }
 
   const phases = {
     transition: '转换', setup: '落位', screen_action: '挡拆', screen: '挡拆', drive: '强突',
-    read_react: '强突', finish: '终结', rebound_battle: '争板', pass: '传切',
+    read_react: '强突', finish: '终结', rebound_battle: '争板', pass: '传切', free_throw: '罚球',
   };
+
+  function playerLabel(id, fallback, separator = ' ') {
+    const p = snapById.get(String(id));
+    const num = p?.num ?? p?.jerseyNum ?? p?.jersey;
+    const name = p?.nameCn || p?.name || fallback || '';
+    return num == null ? name : `#${num}${separator}${name}`;
+  }
+
+  function updateOfficiating(snap) {
+    const { freeThrow: ft, foulCall: foul } = snap.playContext || {};
+    const strip = dom.officiatingStrip;
+    if (!ft || foul?.noCall) ftTripState = null;
+    if (!ft && !foul) {
+      if (!stripTimer && !strip.hidden) strip.hidden = true;
+      return;
+    }
+
+    const key = foul && (foul.id || `${foul.kind}:${foul.offenderId}:${foul.victimId}:${snap.quarter}:${Math.floor(snap.clock)}`);
+    if (foul && !seenFouls.has(key)) {
+      seenFouls.add(key);
+      const simX = snapById.get(String(foul.victimId))?.x ?? snapById.get(String(foul.offenderId))?.x ?? latestSnap?.ball?.x;
+      const impact = foul.noCall === true
+        ? { text: '零吹罚!!', tag: 'DESERT CAMEL · 无吹罚', tone: 'gold' }
+        : foul.kind === 'and_one'
+          ? { text: '2+1!!', playerId: foul.victimId, playerName: foul.victimName, tone: 'gold' }
+          : { text: '犯规!', playerId: foul.offenderId, playerName: foul.offenderName, tone: 'red' };
+      pushPergolaBurst({ ...impact, simX, key: `foul:${key}` });
+    }
+
+    const mode = foul?.noCall === true ? 'nocall' : ft ? 'freethrow' : 'foul';
+    if (changed(strip, 'call', `${mode}:${key}`) || strip.hidden) {
+      clearTimeout(stripTimer);
+      stripTimer = null;
+      strip.hidden = false;
+      strip.className = `hud-officiating-strip hud-hide-in-clean is-${mode}`;
+      // Guarantee a short read time for a whistle that lasts only one snapshot.
+      if (mode === 'nocall' || (mode === 'foul' && !Number(foul.ftsTotal))) {
+        stripTimer = setTimeout(() => {
+          stripTimer = null;
+          const play = latestSnap?.playContext;
+          if (!play?.foulCall && !play?.freeThrow) strip.hidden = true;
+        }, 2200);
+      }
+    }
+
+    const label = cleanHudText(foul?.labelCn) || foulLabels[foul?.kind] || (ft ? '罚球回合' : '裁判吹罚犯规');
+    const whistle = `<span class="hud-whistle-chip">吹罚</span><span class="hud-whistle-label">${escapeHtml(label)}</span>`;
+    let html;
+    if (mode === 'nocall') {
+      html = '<span class="hud-whistle-chip is-nocall-chip">★ 零吹罚</span>裁判视而不见!!';
+    } else if (ft) {
+      const previous = ftTripState;
+      ftTripState = advanceFreeThrowTrip(ftTripState, ft, foul, snap.quarter);
+      const { currentIdx, total, outcomes, result } = ftTripState;
+      const repeated = previous?.key === ftTripState.key && previous.currentIdx === currentIdx && previous.result;
+      if (result && !repeated) {
+        const simX = ft.dir ? ft.dir * COURT_SIM.hoopOffsetFromCenter
+          : snapById.get(String(ft.shooterId))?.x ?? snap.ball?.x;
+        const impact = result === 'made' ? { text: '罚中 +1!', tone: 'gold' } : { text: '弹框打铁!', tone: 'red' };
+        pushPergolaBurst({ ...impact, simX, playerId: ft.shooterId, playerName: ft.shooterName,
+          key: `ft:${ftTripState.key}:${currentIdx}` });
+      }
+      const shooter = playerLabel(ft.shooterId, ft.shooterName || foul?.victimName || '罚球队员');
+      const dots = outcomes.map((status) => {
+        const symbol = status === 'made' ? '●' : status === 'miss' ? '✕' : '○';
+        return `<i class="hud-ft-dot is-${status}">${symbol}</i>`;
+      }).join('');
+      html = `${whistle}
+        <span class="hud-ft-shooter">· ${escapeHtml(cleanHudText(shooter))}</span>
+        <b>罚球 ${currentIdx}/${total}</b><span class="hud-ft-dots">${dots}</span>`;
+    } else {
+      const detail = cleanHudText(foul.detailCn || playerLabel(foul.offenderId, foul.offenderName));
+      html = `${whistle}${detail ? `<span class="hud-foul-detail">${escapeHtml(detail)}</span>` : ''}`;
+    }
+    if (changed(strip, 'html', html)) strip.innerHTML = html;
+  }
 
   function applySnapshotToHud(snap) {
     if (!snap) return;
@@ -1129,10 +1317,20 @@ export function createLiveMatchView(root, ctx) {
     const play = snap.playContext || {};
     const tac = snap.activeTactics?.home || snap.activeTactics || {};
     setText(dom.phaseTag, phases[play.phase] || (play.passLane?.active ? '传切' : '战术'));
-    setText(dom.phaseLabel, play.stepLabel || OFFENSIVE_PLAYS[play.offensePlay || tac.offensePlay]?.nameCn || '组织进攻');
+    const phaseLabel = play.phase === 'free_throw' ? '罚球准备'
+      : OFFENSIVE_PLAYS[play.offensePlay || tac.offensePlay]?.nameCn || '组织进攻';
+    setText(dom.phaseLabel, play.stepLabel || phaseLabel);
     toggle(dom.phase, 'is-screen', !!play.screenActive);
-    if (tac.offensePlay && dom.offSelect.value !== tac.offensePlay) dom.offSelect.value = tac.offensePlay;
-    if (tac.defenseScheme && dom.defSelect.value !== tac.defenseScheme) dom.defSelect.value = tac.defenseScheme;
+    toggle(dom.phase, 'is-freethrow', play.phase === 'free_throw');
+    updateOfficiating(snap);
+    if (tac.offensePlay && dom.offSelect.value !== tac.offensePlay) {
+      dom.offSelect.value = tac.offensePlay;
+      syncComicSelect(dom.offSelect);
+    }
+    if (tac.defenseScheme && dom.defSelect.value !== tac.defenseScheme) {
+      dom.defSelect.value = tac.defenseScheme;
+      syncComicSelect(dom.defSelect);
+    }
     if (tac.intensity != null) dom.intensity.forEach((b) => toggle(b, 'active', +b.dataset.liveInt === +tac.intensity));
     if (snap.speed != null) dom.speeds.forEach((b) => toggle(b, 'active', +b.dataset.speed === +snap.speed));
     setText(dom.toCount, snap.timeouts?.home ?? 3);
@@ -1156,8 +1354,8 @@ export function createLiveMatchView(root, ctx) {
     const now = performance.now();
     if (now - rectTime >= 500) {
       for (const target of dom.avoid) target.rect = target.el.getBoundingClientRect();
+      for (const burst of activeBursts.values()) burst.rect = burst.el.getBoundingClientRect();
       worldTop = dom.worldLayer.offsetTop;
-      worldHeight = dom.worldLayer.clientHeight;
       rectTime = now;
     }
     const dt = frameInfo.dt;
@@ -1173,8 +1371,6 @@ export function createLiveMatchView(root, ctx) {
       setText(dom.perf, `${rate ? Math.round(rate) : '--'} FPS · ${perf.drawCalls ?? fallback?.drawCalls ?? '--'} DC`);
     }
 
-    if (activeSpeech && now >= activeSpeech.expiresAt) activeSpeech = null;
-    let speaking = false;
     const visible = frameInfo.playersScreen;
     const screenList = visible?.length ? visible : [...snapById.values()].map((p) => ({
       id: p.id, ...renderer.projectSimToScreen(p.x ?? 0, 2.3, p.z ?? 0),
@@ -1202,13 +1398,7 @@ export function createLiveMatchView(root, ctx) {
       toggle(el, 'is-carrier', !!sp.hasBall || String(latestSnap?.ball?.carrierId) === id);
       toggle(el, 'side-away', (sp.side || player.side) === 'away');
       el.style.transform = `translate3d(${x}px, ${(y - 8).toFixed(1)}px, 0) translate(-50%, -100%)`;
-      if (activeSpeech && String(activeSpeech.playerId) === id) {
-        speaking = true;
-        setText(speechEl, activeSpeech.text);
-        speechEl.style.transform = `translate3d(${x}px, ${(y - 36).toFixed(1)}px, 0) translate(-50%, -125%)`;
-      }
     }
-    if (speechEl.hidden === speaking) speechEl.hidden = !speaking;
     if (nameplatePool.size > snapById.size) {
       for (const [id, el] of nameplatePool) {
         if (!snapById.has(id)) {
@@ -1220,6 +1410,22 @@ export function createLiveMatchView(root, ctx) {
 
     const ball = frameInfo.ballScreen || renderer.getBallScreenPos?.();
     const ballY = (ball?.y ?? 0) + worldTop;
+    // Camera cuts and high arcs can briefly bring play into the sky strip.
+    // Measure the stationary lane box, never the animated inner print.
+    if (activeBursts.size) {
+      const { hoopOffsetFromCenter, rimHeight } = COURT_SIM;
+      const leftRim = renderer.projectSimToScreen(-hoopOffsetFromCenter, rimHeight, 0);
+      const rightRim = renderer.projectSimToScreen(hoopOffsetFromCenter, rimHeight, 0);
+      const rimMargin = Math.min(24, window.innerHeight * .032);
+      for (const { el, rect } of activeBursts.values()) {
+        const covers = (point, margin) => point?.visible &&
+          point.x >= rect.left - margin && point.x <= rect.right + margin &&
+          point.y + worldTop >= rect.top - margin && point.y + worldTop <= rect.bottom + margin;
+        const blocked = covers(ball, 16) || covers(leftRim, rimMargin) || covers(rightRim, rimMargin) ||
+          screenList.some((sp) => covers(sp, 20));
+        toggle(el, 'is-obstructing', blocked);
+      }
+    }
     const pad = 58;
     for (const { el, rect: r } of dom.avoid) {
       const near = !!ball?.visible && ball.x >= r.left - pad && ball.x <= r.right + pad &&
@@ -1229,6 +1435,7 @@ export function createLiveMatchView(root, ctx) {
   }
 
   function showFinalPoster(ev) {
+    closeAllComicSelects();
     ultimateOverlay.skip();
     ctx.closeDareModal();
     finalReportId = ev.reportId || ev.matchId || matchId;
@@ -1271,8 +1478,8 @@ export function createLiveMatchView(root, ctx) {
     tab = 'momentum';
     shotSide = eventFilter = 'all';
     lastBody = '';
-    frameDuration = worldHeight = worldTop = 0;
-    rectTime = fpsTime = lastContact = lastDrawerPaint = -Infinity;
+    frameDuration = worldTop = 0;
+    rectTime = fpsTime = lastDrawerPaint = -Infinity;
     prevHudState = new WeakMap();
     formationPadOpen = false;
     selectedBenchId = null;
@@ -1317,19 +1524,13 @@ export function createLiveMatchView(root, ctx) {
         pendingUltimateShot = paired;
         const entry = paired || logEvent(ev);
         if (!ev.score || ev.clock == null) pendingCallouts.push({ entry, payload: ev });
+        if (ev.popText || Object.hasOwn(popLabels, ev.category)) {
+          const simX = ev.worldPos?.[0] ?? snapById.get(String(ev.playerId))?.x ?? latestSnap?.ball?.x;
+          pushPergolaBurst({ ...calloutImpact(ev), simX, playerId: ev.playerId, playerName: ev.playerName });
+        }
         if (paired) return;
         show3TierCallout(ev);
         pushPbpLine(ev.side || 'home', ev.category || '战况', ev.headline || ev.detail || '');
-        if (ev.popText && ev.category !== 'score') {
-          spawnWorldOnoBurst(ev.popText, ev.worldPos, ev.popColor === 'red' || ev.side === 'away');
-        }
-        if (ev.speech?.playerId && ev.speech?.text) {
-          activeSpeech = {
-            playerId: ev.speech.playerId,
-            text: ev.speech.text,
-            expiresAt: performance.now() + 2300,
-          };
-        }
       },
       onCutin(ev) {
         if (!current()) return;
@@ -1339,6 +1540,7 @@ export function createLiveMatchView(root, ctx) {
       },
       onDareOffer(ev) {
         if (!current()) return;
+        closeAllComicSelects();
         ctx.openDareModal(ev, (accept) => {
           socket?.resolveDare(ev.dareId || ev.id, accept);
         });
@@ -1367,14 +1569,8 @@ export function createLiveMatchView(root, ctx) {
         }
         renderer?.triggerShotVfx(ev);
         if (ev.made) {
-          const ono = ev.buzzerBeater
-            ? '压哨绝杀!!'
-            : Number(ev.points) === 3
-            ? '三分穿针!!'
-            : ev.swish
-            ? '空心入网!!'
-            : '打进!!';
-          spawnWorldOnoBurst(ono, [ev.courtX ?? 0, 3.2, ev.courtZ ?? 0], ev.side === 'away');
+          const simX = ev.courtX ?? ev.x ?? snapById.get(String(ev.playerId))?.x ?? (ev.side === 'away' ? -11 : 11);
+          pushPergolaBurst({ ...shotImpact(ev), simX, playerId: ev.playerId, playerName: ev.playerName, key: `shot:${shotKey(ev)}` });
         }
       },
       onFinal(ev) {
@@ -1415,6 +1611,7 @@ export function createLiveMatchView(root, ctx) {
   }
 
   function unmount() {
+    closeAllComicSelects();
     document.body.classList.remove('is-live-match');
     window.removeEventListener('resize', invalidateRects);
     window.removeEventListener('keydown', onCinemaKey, true);
@@ -1444,8 +1641,11 @@ export function createLiveMatchView(root, ctx) {
       clearTimeout(skillCutinTimer);
       skillCutinTimer = null;
     }
-    activeSpeech = null;
-    speechEl = null;
+    clearPergola();
+    seenFouls.clear();
+    clearTimeout(stripTimer);
+    stripTimer = null;
+    ftTripState = null;
     nameplatePool.clear();
     if (socket) {
       socket.close();

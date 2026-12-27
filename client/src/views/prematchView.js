@@ -4,6 +4,7 @@
 // ============================================================================
 
 import '../styles/match-hud.css';
+import { enhanceComicSelects } from './comicSelect.js';
 import {
   POSITIONS,
   OFFENSIVE_PLAYS,
@@ -170,11 +171,15 @@ export function createPrematchView(root, ctx) {
         <!-- Away Header (Right) + Opponent Switcher -->
         <div class="duel-side-content right">
           <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;">
-            <select id="duel-opp-select" class="comic-select" style="font-size:13.5px;padding:5px 10px;" aria-label="切换对阵对手">
+            <select id="duel-opp-select" class="comic-select" aria-label="切换对阵对手"
+              data-select-variant="paper" data-select-badge="对手" data-select-tone="red"
+              data-select-menu-title="SWITCH RIVAL · 切换对阵对手">
               ${rivalTeams
                 .map(
                   (t) =>
-                    `<option value="${escapeHtml(t.id)}" ${t.id === away.id ? 'selected' : ''}>对阵：${escapeHtml(t.nameCn)} (${t.wins}W-${t.losses}L)</option>`
+                    `<option value="${escapeHtml(t.id)}" ${t.id === away.id ? 'selected' : ''}
+                      data-meta="${t.wins}W-${t.losses}L"
+                      data-sub="${escapeHtml(t.nameEn || 'LEAGUE RIVAL')} · 胜率 ${Math.round(100 * t.wins / Math.max(1, t.wins + t.losses))}%">${escapeHtml(t.nameCn)}</option>`
                 )
                 .join('')}
             </select>
@@ -248,6 +253,7 @@ export function createPrematchView(root, ctx) {
       </div>
     `;
 
+    enhanceComicSelects(root);
     root.querySelector('#duel-opp-select')?.addEventListener('change', (ev) => {
       loadScout(ev.target.value);
     });

@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { SHIYAN_24, canonicalPlayerId } from '@shared/basketball-constants.js';
-import { mapSimToVenueWorld } from './lnsyMapData.js';
+import { mapSimDirToWorld, mapSimToVenueWorld } from './lnsyMapData.js';
 
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -39,8 +39,7 @@ const aliases = {
 };
 const temp = new T.Vector3(),
   stamp = new T.Object3D(),
-  gold = new T.Color(0xffd34d),
-  teamTint = new T.Color();
+  gold = new T.Color(0xffd34d);
 
 export function sticker(color, width) {
   const mat = new T.MeshBasicMaterial({ color, side: T.BackSide });
@@ -384,7 +383,39 @@ const GAIT = { walk: { v: 1.1 }, jog: { v: 2.78 }, run: { v: 3.63 } };
 const SOLE_CLEARANCE = 0.014;
 const walkKeys = ['walk', 'jog', 'run'];
 const sides = ['Left', 'Right'];
+const facingActions = new Set(['jump_shot', 'dunk', 'post_up', 'pass', 'closeout_contest']);
+const floorClips = new Set(['flop', 'trip', 'slip', 'writhe', 'upback', 'upfront']);
+const airClips = new Set(['siu', 'jumpfist', 'backflip']);
+const celebrations = ['jumpfist', 'sky', 'siu'];
+const gaitStyle = { dribbler: 0.86, playmaker: 0.95, slasher: 1.03, power: 1.12, rim: 1.15 };
+const morphFactories = new Map();
+const defaultFall = { clip: 'flop', start: 0.08, end: 1.30, split: 0.56, rest: 1.60 };
+const falls = {
+  charge: defaultFall, elbow: defaultFall,
+  hard_foul: { clip: 'trip', start: 0.06, end: 0.82, split: 0.52, rest: 1.55 },
+  screen_hit: { clip: 'slip', start: 0.12, end: 2.02, split: 0.68, rest: 1.35 },
+};
 let assets, preloading;
+
+// The card viewer loads the rig without loading the arena chunk.
+export function registerHeadMorphFactory(kind, factory) {
+  morphFactories.set(kind, factory);
+}
+
+function fallbackCamel() {
+  const group = new T.Group(), g = new T.SphereGeometry(1, 12, 8);
+  const mat = new T.MeshBasicMaterial({ color: 0xe5b35c });
+  const head = new T.Mesh(g, mat), nose = new T.Mesh(g, mat);
+  head.scale.set(0.15, 0.16, 0.15);
+  nose.scale.set(0.1, 0.083, 0.16);
+  nose.position.set(0, -0.035, 0.16);
+  group.add(head, nose);
+  return {
+    group,
+    setSilhouette(on) { mat.color.set(on ? ink : 0xe5b35c); },
+    dispose() { group.removeFromParent(); g.dispose(); mat.dispose(); },
+  };
+}
 
 function gait(model, clips) {
   const mixer = new T.AnimationMixer(model),
@@ -512,7 +543,11 @@ export function preloadPlayerAssets() {
 }
 
 const idOf = (p) => canonicalPlayerId(p?.id ?? p?.playerId);
-export function blendSnapshotPlayer(prev, next, t, h = 1 / 15) {
+function offset(d, a, b, t, u, h, ok) {
+  return clamp(d * t + (ok ? u * t * (u * (a * h - d) - t * (b * h - d)) : 0), min(0, d), max(0, d));
+}
+
+export function blendSnapshotPlayer(prev, next, t, h = 1 / 15, out) {
   if (!prev || !next || idOf(prev) !== idOf(next) || h <= 0 || h > 0.3 || t >= 1) return next;
   const px = prev.simX ?? prev.x,
     pz = prev.simZ ?? prev.z;
@@ -526,20 +561,26 @@ export function blendSnapshotPlayer(prev, next, t, h = 1 / 15) {
     az = prev.vz ?? z / h,
     bz = next.vz ?? z / h;
   const ok = Math.hypot(x - (ax + bx) * h * 0.5, z - (az + bz) * h * 0.5) < 0.06;
-  const offset = (d, a, b) =>
-    clamp(d * t + (ok ? u * t * (u * (a * h - d) - t * (b * h - d)) : 0), min(0, d), max(0, d));
   const facing = prev.facing ?? next.facing ?? 0;
-  const result = {
-    ...next,
-    x: px + offset(x, ax, bx),
-    z: pz + offset(z, az, bz),
-    vx: lerp(ax, bx, t),
-    vz: lerp(az, bz, t),
-    facing: facing + wrap((next.facing ?? facing) - facing) * t,
-    y: lerp(prev.y ?? 0, next.y ?? 0, t),
-  };
-  if (next.simX != null) result.simX = result.x;
-  if (next.simZ != null) result.simZ = result.z;
+  const result = out || { ...next };
+  result.x = px + offset(x, ax, bx, t, u, h, ok);
+  result.z = pz + offset(z, az, bz, t, u, h, ok);
+  result.vx = lerp(ax, bx, t);
+  result.vz = lerp(az, bz, t);
+  result.facing = facing + wrap((next.facing ?? facing) - facing) * t;
+  result.y = lerp(prev.y ?? 0, next.y ?? 0, t);
+  if (out) {
+    result.ballHand = next.ballHand;
+    result.defRole = next.defRole;
+    result.knockdownDir = next.knockdownDir;
+    result.knockdownKind = next.knockdownKind;
+    result.knockdownProgress = next.knockdownProgress;
+  }
+  if (out || next.simX != null) result.simX = result.x;
+  if (out || next.simZ != null) result.simZ = result.z;
+  if (prev.action === next.action && prev.knockdownProgress != null &&
+      next.knockdownProgress >= prev.knockdownProgress)
+    result.knockdownProgress = lerp(prev.knockdownProgress, next.knockdownProgress, t);
   return result;
 }
 
@@ -594,6 +635,7 @@ export class PlayerSkeleton3D {
     this.cache = cache || new OutfitCache();
     this.ownsCache = !cache;
     this.sideColor = index < 5 ? '#1b56e0' : '#e2311f';
+    this.sideTint = new T.Color(this.tintSource = this.sideColor);
     this.index = index;
     this.side = index < 5 ? 'home' : 'away';
     this.root = new T.Group();
@@ -602,6 +644,10 @@ export class PlayerSkeleton3D {
     }));
     this.materials = [];
     this.meshes = [];
+    this.morphs = new Map();
+    this.morphSun = new V(-0.38, 0.8, 0.47).normalize();
+    this.blendedSample = {};
+    this.moveOptions = { mirror: false, cut: false, weight: 1 };
     if (!assets) {
       this.ownedGeometry = geometry ? null : uniformGeometry();
       fallbackRig.call(this, index, geometry || this.ownedGeometry, gradientMap);
@@ -635,11 +681,27 @@ export class PlayerSkeleton3D {
       this.lastHip = new V();
       this.matRim = sticker(this.sideColor, 0.0095);
     }
+    this.head ??= this.bones[4];
+    const mount = this.headMorphMount = new T.Group();
+    const headIdx = this.skeleton.bones.indexOf(this.head);
+    const localM = new T.Matrix4().makeTranslation(0, this.fallback ? 1.72 : 1.615, 0.025);
+    localM.premultiply(this.skeleton.boneInverses[headIdx]);
+    localM.decompose(mount.position, mount.quaternion, mount.scale);
+    this.head.add(mount);
     this.setIdentity(initialPlayer);
     this.reset();
+    if (!this.fallback) {
+      // Build the mocap lookup once, before the first collision.
+      applyMovePose(this, 'stumble', 0, 0, this.moveOptions);
+      this.resetMotion();
+    }
   }
 
   reset() {
+    this.setHeadMorph(null);
+    this.knockdownKind = this.knockdownDir = null;
+    this.fromPrep = this.freeThrow = false;
+    this.ftBounce = this.ftGather = this.ftLift = this.ftRelease = this.heelLift = 0;
     const i = this.index % 5,
       s = this.index < 5 ? 1 : -1;
     this.x = this.simX = -s * [4, 2, 2, 6, 1][i];
@@ -658,19 +720,28 @@ export class PlayerSkeleton3D {
 
   resetMotion() {
     restoreMovePose(this);
-    this.moveRig = null;
+    if (this.moveRig) {
+      this.moveRig.key = '';
+      this.moveRig.fade = 1;
+      this.moveRig.had = false;
+    }
     this.cut = true;
+    this.bumpAge = 0;
     this.reverse = false;
     this.sliding = false;
     this.leadDir = 1;
     this.contestSide = 'L';
     this.prevJumpHeight = this.peakJump = this.landingAmp = this.landingT = this.landingDip = 0;
-    this.w = { idle: 1, walk: 0, jog: 0, run: 0 };
+    this.w ??= {};
+    this.w.idle = 1;
+    this.w.walk = this.w.jog = this.w.run = 0;
     this.phi = (this.index * 0.317) % 1;
     this.look = this.pitch = this.twist = this.ys = this.shuffle = this.recoil = this.recoilX = this.recoilZ = 0;
-    this.F = { ax: 0, az: 0, x: 0, z: 0, ux: 0, uz: 0, go: 0, stop: 0, rev: 0, low: 0, fast: 0, air: 0 };
+    const F = this.F ??= {};
+    F.ax = F.az = F.x = F.z = F.ux = F.uz = F.go = F.stop = F.rev = F.low = F.fast = F.air = 0;
     for (const l of this.lock) {
-      Object.assign(l, { on: false, placed: false, w: 0, st: 0, up: 0, step: 0, width: 0 });
+      l.on = l.placed = false;
+      l.w = l.st = l.up = l.step = l.width = 0;
       l.offset.setScalar(0);
     }
     this.prevSample = null;
@@ -718,6 +789,9 @@ export class PlayerSkeleton3D {
       this.meshes.push(mesh);
       if (kind !== 'rim') this.materials.push(mat);
       if (kind === 'kit') this.mat = mat;
+      if (kind === 'face') this.faceMesh = mesh;
+      if (kind === 'hair') this.hairMesh = mesh;
+      if (kind === 'face' || kind === 'hair') mesh.visible = !this.headMorph;
     }
     this.setSilhouette(this.silhouette, this.silColor);
   }
@@ -730,9 +804,32 @@ export class PlayerSkeleton3D {
     this.meshes.length = this.materials.length = 0;
   }
 
+  setHeadMorph(kind, scale = 1) {
+    const factory = morphFactories.get(kind) || (kind === 'camel' ? fallbackCamel : null);
+    let morph = factory ? this.morphs.get(kind) : null;
+    if (factory && !morph) {
+      morph = factory();
+      this.morphs.set(kind, morph);
+      this.headMorphMount.add(morph.group);
+    }
+    if (morph !== this.headMorph) {
+      if (this.headMorph) this.headMorph.group.visible = false;
+      this.headMorph = morph;
+      if (this.faceMesh) this.faceMesh.visible = !morph;
+      if (this.hairMesh) this.hairMesh.visible = !morph;
+      if (morph) {
+        morph.group.visible = true;
+        morph.setSun?.(this.morphSun);
+        morph.setSilhouette?.(this.silhouette, this.silColor);
+      }
+    }
+    if (morph) morph.group.scale.setScalar(scale);
+  }
+
   setSilhouette(on, rimHex = 0xfbf0d9) {
     this.silhouette = !!on;
     this.silColor = rimHex;
+    this.headMorph?.setSilhouette?.(on, rimHex);
     if (this.fallback) this.mat.color.set(on ? ink : this.mat.map ? 0xffffff : this.teamColor);
     for (const mat of this.materials) {
       mat.userData.cel.uSil.value = on ? 1 : 0;
@@ -778,7 +875,12 @@ export class PlayerSkeleton3D {
     this.baseHand = p.ballHand === 'L' ? 'L' : 'R';
     this.awakened = !!p.awakened || p.hot > 0;
     const action = aliases[p.action] || p.action || (this.hasBall ? 'dribble_drive' : 'idle_ready');
+    if (action === 'knockdown' || action === 'get_up') {
+      this.knockdownKind = p.knockdownKind ?? this.knockdownKind;
+      this.knockdownDir = p.knockdownDir ?? this.knockdownDir;
+    } else this.knockdownKind = this.knockdownDir = null;
     if (action !== this.action) {
+      this.fromPrep = this.action === 'free_throw_prep' && action === 'free_throw_shot';
       this.age = 0;
       this.airborne = false;
     }
@@ -794,6 +896,7 @@ export class PlayerSkeleton3D {
   triggerRecoil(dx = 0, dz = 0, intensity = 1) {
     const scale = intensity / (Math.hypot(dx, dz) || 1);
     this.recoil = intensity;
+    this.bumpAge = 0;
     this.recoilX = dx * scale;
     this.recoilZ = dz * scale;
     this.hardHit = intensity > 0.87;
@@ -875,7 +978,7 @@ export class PlayerSkeleton3D {
       !activeSlide &&
       !this.cinema &&
       v > 0.4 &&
-      !['jump_shot', 'dunk', 'post_up', 'pass', 'closeout_contest'].includes(action)
+      !facingActions.has(action)
     )
       body += wrap(vd + (back < 0 ? PI : 0) - face) * sat((v - 0.4) / 0.8);
     const d = wrap(body - this.yaw);
@@ -890,7 +993,7 @@ export class PlayerSkeleton3D {
     if (this.fallback) return;
     restoreMovePose(this);
     if (this.savedValid) {
-      this.bones.forEach((b, i) => b.quaternion.copy(this.saved[i]));
+      for (let i = 0; i < this.bones.length; i++) this.bones[i].quaternion.copy(this.saved[i]);
       this.hip.position.copy(this.savedHip);
     }
     const w = this.w,
@@ -908,7 +1011,7 @@ export class PlayerSkeleton3D {
     const base =
       (sw ? (w.walk * GAIT.walk.stride + w.jog * GAIT.jog.stride + w.run * GAIT.run.stride) / sw : GAIT.walk.stride) *
       this.root.scale.y;
-    const style = { dribbler: 0.86, playmaker: 0.95, slasher: 1.03, power: 1.12, rim: 1.15 }[this.profile.style];
+    const style = gaitStyle[this.profile.style];
     const length = (stride(v, base, F, w, sw) * style) / (1 + 0.16 * this.hv);
     let cadence = min(3.15, v / length / (1 - F.air * cos((this.phi - GAIT.mid) * 4 * PI)));
     if (action === 'closeout_contest' && this.jumpHeight < 0.018 && v > 0.35) cadence *= 1.3;
@@ -922,7 +1025,7 @@ export class PlayerSkeleton3D {
     idle.setEffectiveWeight(w.idle);
     idle.time = GAIT.up + 0.06 * (1 + sin(this.age * 2 + this.index));
     this.mixer.update(dt);
-    this.bones.forEach((b, i) => this.saved[i].copy(b.quaternion));
+    for (let i = 0; i < this.bones.length; i++) this.saved[i].copy(this.bones[i].quaternion);
     this.savedHip.copy(this.hip.position);
     this.savedValid = true;
     this.head.scale.setScalar(1.16 / Math.sqrt(this.root.scale.y));
@@ -947,8 +1050,9 @@ export class PlayerSkeleton3D {
     else if (post || (action === 'rebound_boxout' && this.jumpHeight <= 0.04)) low = 0.095;
     else if (action === 'closeout_contest') low = 0.068 * (1 - sat(this.jumpHeight / 0.08));
     else if (drive) low = 0.063 + 0.022 * (1 - phase);
-    const drop =
-      low + dip + this.landingDip +
+    const drop = this.freeThrow
+      ? 0.042 + 0.025 * (1 - phase) + 0.093 * this.ftDip - 0.058 * this.ftLift
+      : low + dip + this.landingDip + 0.075 * this.recoil +
       0.045 * F.go +
       0.11 * F.low +
       0.03 * F.fast +
@@ -961,21 +1065,22 @@ export class PlayerSkeleton3D {
       bank = F.rev * clamp(lateral * 2 + this.ys * 0.07, -1, 1);
     if (bank) spin(this.hip, up, 0.12 * bank);
     axis.set(cy, 0, -sy);
-    const lean =
+    const hitSide = this.hitX * cy - this.hitZ * sy;
+    const lean = this.freeThrow ? 0.06 + 0.09 * this.ftDip - 0.065 * this.ftLift :
       clamp(0.32 * forward, -0.28, 0.32) +
       (cross ? 0.27 : drive ? 0.24 : post ? -0.15 : screen ? 0.12 : 0.045) +
       0.08 * (this.landingDip / 0.12) + (screen ? 0.13 * this.recoil : 0) +
-      this.recoilX * 0.28 * sin(this.facing) +
-      this.recoilZ * 0.28 * cos(this.facing);
+      0.46 * (this.hitX * sy + this.hitZ * cy);
     spin(this.spine, axis, lean);
     axis.set(sy, 0, cy);
     spin(
       this.spine,
       axis,
-      -0.33 * lateral - 0.32 * shift - 0.09 * bank - 0.3 * (this.recoilX * cos(this.facing) - this.recoilZ * sin(this.facing))
+      this.freeThrow ? 0 : -0.33 * lateral - 0.32 * shift - 0.09 * bank - 0.47 * hitSide
     );
     const ballYaw = atan2(this.ballLocalX, this.ballLocalZ);
-    const twist = 0.7 * this.twist + 0.44 * shift + 0.08 * bank +
+    const twist = this.freeThrow ? 0 : 0.7 * this.twist + 0.44 * shift + 0.08 * bank +
+      0.33 * hitSide + 0.15 * this.recoil - 0.43 * (this.cinema?.elbowStrike || 0) +
       (post ? 0.42 : shoot ? 0.16 * (this.ballHand === 'R' ? 1 : -1) : 0) +
       clamp(ballYaw * 0.24, -0.26, 0.26) * this.roleW;
     spin(this.chest, up, twist);
@@ -1018,7 +1123,26 @@ export class PlayerSkeleton3D {
       let x = 0.19, y = 1.14, z = 0.32,
         px = s * 0.44, py = -1, pz = -0.55,
         wrist = 0, flick = 0, weight = 1;
-      if (cross || action === 'dribble_drive' || (this.hasBall && action === 'idle_ready')) {
+      if (this.freeThrow) {
+        const lift = this.ftLift, release = this.ftRelease, gather = this.ftGather;
+        x = lerp(main ? 0.32 : 0.28, main ? 0.086 : 0.116, gather);
+        y = lerp(main ? 0.86 + 0.17 * phase : 1.03, 1.116 - this.ftDip * 0.098, gather);
+        z = 0.35 + 0.035 * (1 - phase);
+        px = s * 0.14;
+        py = -0.72;
+        pz = lerp(-0.52, 0.91, lift);
+        if (main) {
+          y += 0.816 * lift + 0.07 * release;
+          z -= 0.12 * lift - 0.093 * release;
+          wrist = lerp(lerp(0.3 - 0.46 * phase, -0.83, gather), 1.22, release);
+        } else {
+          x += 0.065 * lift + 0.085 * release;
+          y += 0.71 * lift - 0.085 * release;
+          z -= 0.088 * lift;
+          wrist = -0.3 - 0.55 * lift;
+          flick = -s * 0.13;
+        }
+      } else if (cross || action === 'dribble_drive' || (this.hasBall && action === 'idle_ready')) {
         if (main) {
           x = cross ? 0.06 + 0.28 * phase : 0.34;
           y = cross ? 0.72 + 0.32 * phase : 0.78 + 0.30 * smoothstep(phase, 0.12, 0.95);
@@ -1187,7 +1311,7 @@ export class PlayerSkeleton3D {
           py = -0.85;
           pz = -0.55;
         }
-      } else if (!target) continue;
+      } else if (!target && !(j && this.cinema?.elbowStrike)) continue;
       goal.set(s * x, y, z).applyMatrix4(this.root.matrixWorld);
       if (target) {
         if (target.isVector3) goal.copy(target);
@@ -1202,17 +1326,34 @@ export class PlayerSkeleton3D {
       // Fade wrist control together with the elbow so the last frame matches mocap.
       vec.setFromMatrixPosition(hand.matrixWorld);
       goal.set(flick, -sin(wrist), cos(wrist)).applyQuaternion(this.root.quaternion).add(vec);
-      aimBoneWorld(hand, fingers, goal, weight * (shoot || dunk || action === 'pass' ? 0.93 : 0.57));
+      aimBoneWorld(hand, fingers, goal, weight * (this.freeThrow ? 1 : shoot || dunk || action === 'pass' ? 0.93 : 0.57));
+      const strike = j && this.cinema?.elbowStrike;
+      if (strike > 0) {
+        // The wrist stays in front of the sternum. Drive the elbow, not the fist.
+        goal.set(-0.058, 1.31, 0.225).applyMatrix4(this.root.matrixWorld);
+        pole.set(-0.95, 0.27, 0.81).applyQuaternion(this.root.quaternion);
+        const hit = this.cinema.elbowTarget;
+        if (hit) {
+          if (hit.isVector3) vec.copy(hit);
+          else vec.fromArray(hit);
+          pole.addScaledVector(vec.sub(axis.setFromMatrixPosition(arm.matrixWorld)).normalize(), 1.45);
+        }
+        solveTwoBoneWorld(arm, elbow, hand, goal, pole, strike);
+        goal.set(0.095, 1.36, 0.19).applyMatrix4(this.root.matrixWorld);
+        aimBoneWorld(hand, fingers, goal, strike);
+      }
     }
   }
 
-  follow(poseKey, dt) {
+  follow(poseKey, dt, role, hand) {
     if (this.cut) this.transition = 0;
-    else if (this.lastAction !== poseKey) {
+    else if (this.lastAction !== poseKey || this.lastRole !== role || this.lastHand !== hand) {
       const action = this.cinema?.action ?? this.action;
-      const quick = action === 'jump_shot' || action === 'dunk' || action === 'screen_hit_stagger' ||
+      const quick = this.freeThrow || action === 'jump_shot' || action === 'dunk' || action === 'screen_hit_stagger' ||
         action === 'closeout_contest' || action === 'rebound_boxout';
-      this.transition = this.blendTime = quick ? 0.105 : action === 'idle_ready' ? 0.15 : 0.135;
+      this.transition = this.blendTime = poseKey === 'stumble' && this.moveOptions.weight < 1 ? 0.036 :
+        this.freeThrow && this.fromPrep ? 0.03 :
+        quick ? 0.105 : action === 'idle_ready' ? 0.15 : 0.135;
     }
     // Consume the remaining fraction of a smoothstep, even if a new action
     // interrupts the blend. Keep the hip translation on that same curve.
@@ -1223,8 +1364,8 @@ export class PlayerSkeleton3D {
       : 1;
     if (k < 1) this.hip.position.lerp(this.lastHip, 1 - k);
     this.lastHip.copy(this.hip.position);
-    this.bones.forEach((bone, i) => {
-      const q = bone.quaternion,
+    for (let i = 0; i < this.bones.length; i++) {
+      const q = this.bones[i].quaternion,
         last = this.lastPose[i];
       if (!this.cut) {
         const angle = last.angleTo(q);
@@ -1232,8 +1373,10 @@ export class PlayerSkeleton3D {
         if (amount < 1) q.slerp(last, 1 - amount);
       }
       last.copy(q);
-    });
+    }
     this.lastAction = poseKey;
+    this.lastRole = role;
+    this.lastHand = hand;
     this.root.updateMatrixWorld(true);
   }
 
@@ -1290,7 +1433,7 @@ export class PlayerSkeleton3D {
       stand = screen || v < (shuffle ? 0.035 : 0.24),
       stance = shuffle || stand,
       outward = shuffle || screen || action === 'rebound_boxout' ? 0.34 : 0.18;
-    const width = screen ? 0.24 : slide ? 0.215 : this.sealing ? 0.235 :
+    const width = this.freeThrow ? 0.126 : screen ? 0.24 : slide ? 0.215 : this.sealing ? 0.235 :
       this.roleW ? (this.deny ? 0.185 : 0.175) : 0.152;
     const dirX = shuffle ? this.latVel / max(v, 1e-4) : 0,
       dirZ = shuffle ? this.fwdVel / max(v, 1e-4) : 0,
@@ -1338,7 +1481,8 @@ export class PlayerSkeleton3D {
           q = sat(2 * p - 1),
           swing = smoothstep(q, 0, 1),
           travel = stepSpan * (p < 0.5 ? 0.25 - p : swing * 0.5 - 0.25);
-        const stagger = slide ? (lead ? 0.055 : -0.048) : s * (this.deny && this.roleW ? 0.052 : 0.033);
+        const stagger = this.freeThrow ? (j === (this.ballHand === 'L' ? 0 : 1) ? 0.063 : -0.057)
+          : slide ? (lead ? 0.055 : -0.048) : s * (this.deny && this.roleW ? 0.052 : 0.033);
         const dx = s * width * hs + dirX * travel,
           dz = stagger * hs + dirZ * travel;
         const x = this.root.position.x + dx * cy + dz * sy,
@@ -1414,9 +1558,9 @@ export class PlayerSkeleton3D {
         worldRotation(k, parent).invert();
         restFoot.copy(rotation);
         rollAxis.set(cy, 0, -sy);
-        this.plantedAnkle(j, 0);
+        this.plantedAnkle(j, this.heelLift);
         if (hipWorld.distanceTo(ankle) > reach) {
-          let lo = 0,
+          let lo = this.heelLift,
             hi = 1.07;
           this.plantedAnkle(j, hi);
           if (hipWorld.distanceTo(ankle) <= reach) {
@@ -1457,6 +1601,34 @@ export class PlayerSkeleton3D {
     }
   }
 
+  groundFall() {
+    const floor = this.floorY, scale = this.root.scale.y;
+    let gap = min(
+      this.hip.matrixWorld.elements[13] - floor - 0.101 * scale,
+      this.spine.matrixWorld.elements[13] - floor - 0.095 * scale,
+      this.chest.matrixWorld.elements[13] - floor - 0.1 * scale,
+      this.head.matrixWorld.elements[13] - floor - 0.095 * scale,
+      this.headMorphMount.matrixWorld.elements[13] - floor - 0.116 * scale
+    );
+    for (let j = 0; j < 2; j++) {
+      const arm = this.arms[j], lock = this.lock[j];
+      gap = min(gap, arm[0].parent.matrixWorld.elements[13] - floor - 0.06 * scale,
+        arm[0].matrixWorld.elements[13] - floor - 0.06 * scale,
+        arm[1].matrixWorld.elements[13] - floor - 0.043 * scale,
+        arm[2].matrixWorld.elements[13] - floor - 0.034 * scale,
+        this.legs[j][1].matrixWorld.elements[13] - floor - 0.062 * scale,
+        this.sole(j) - SOLE_CLEARANCE);
+      lock.on = lock.placed = false;
+      lock.w = lock.st = lock.step = lock.up = lock.width = 0;
+      lock.offset.setScalar(0);
+    }
+    // Only settle while prone. Pulling a falling hip toward the floor during
+    // takeoff would erase the impact arc, as would grounding by the feet.
+    const settle = 1 - smoothstep(this.hip.position.y, 0.235, 0.46);
+    this.root.position.y -= gap < 0 ? gap : gap * settle;
+    this.root.updateMatrixWorld(true);
+  }
+
   update(dt, time, v, sun, ball, phase = 1, sample = this.sample) {
     const o = this.cinema,
       a = o?.action ?? this.action,
@@ -1471,7 +1643,7 @@ export class PlayerSkeleton3D {
       sz = v.width / 15;
     let vx = v.alongX ? velX * sx : velZ * sz,
       vz = v.alongX ? velZ * sz : -velX * sx;
-    const face = o?.yaw ?? (sample?.facing ?? this.facing) + (v.alongX ? 0 : PI / 2) + (a === 'post_up' ? PI : 0);
+    let face = o?.yaw ?? (sample?.facing ?? this.facing) + (v.alongX ? 0 : PI / 2) + (a === 'post_up' ? PI : 0);
     if (o?.position) {
       const p = o.position;
       const x = p.x ?? p[0],
@@ -1480,10 +1652,42 @@ export class PlayerSkeleton3D {
       vz = this.cut || !dt ? 0 : (z - root.position.z) / dt;
       root.position.set(x, v.floorY, z);
     } else mapSimToVenueWorld(v, this.simX, 0, this.simZ, root.position);
+    const down = a === 'knockdown' || a === 'get_up';
+    const ft = this.freeThrow = a === 'free_throw_prep' || a === 'free_throw_shot';
+    const kind = sample?.knockdownKind ?? this.knockdownKind;
+    mapSimDirToWorld(v, this.recoilX, this.recoilZ, vec);
+    this.hitX = vec.x;
+    this.hitZ = vec.z;
+    rim.fromArray(this.side === 'home' ? v.rimPlus : v.rimMinus);
+    this.heelLift = 0;
+    if (down || ft || floorClips.has(o?.moveClip)) vx = vz = 0;
+    if (down) {
+      const kd = sample?.knockdownDir ?? this.knockdownDir;
+      if (kd && (kd.x || kd.z)) {
+        mapSimDirToWorld(v, kd.x, kd.z, vec);
+        face = kind === 'screen_hit' ? atan2(-vec.x, -vec.z) : atan2(vec.x, vec.z);
+      }
+    } else if (ft) {
+      face = atan2(rim.x - root.position.x, rim.z - root.position.z);
+      // The release snapshot is only one tick long. Wind up in the last
+      // quarter of prep, then extend through the actual flight boundary.
+      const prep = a === 'free_throw_prep';
+      const clock = prep ? min(1, t) : (this.fromPrep ? 1 : 0.76) + t;
+      this.ftGather = smoothstep(clock, 0.42, 0.65);
+      this.ftBounce = phase = lerp(abs(cos(PI * 2 * clock)), 1, this.ftGather);
+      this.ftDip = smoothstep(clock, 0.63, 0.8) * (1 - smoothstep(clock, 0.8, 1.02));
+      this.ftLift = smoothstep(clock, 0.81, 1.05);
+      this.ftRelease = smoothstep(clock, 1.02, 1.13);
+      this.heelLift = 0.218 * smoothstep(clock, 0.9, 1.065) * (1 - smoothstep(clock, 1.18, 1.46));
+    }
+    if (down || ft) {
+      this.yaw = face;
+      this.ys = this.twist = 0;
+    }
     // A grounded closeout or box-out is not itself a request to jump.
     const maxJump = a === 'jump_shot' ? 0.62 : a === 'dunk' ? 0.95 : 0;
     if (sample?.y > 0) this.airborne = true;
-    this.jumpHeight = max(
+    this.jumpHeight = down || ft ? 0 : max(
       0,
       o?.y ??
         (this.airborne
@@ -1509,13 +1713,20 @@ export class PlayerSkeleton3D {
           ? 'L'
           : 'R'
         : sample?.ballHand ?? this.baseHand);
-    this.matRim.color.set(this.silhouette ? this.silColor : this.sideColor);
+    // The standalone card viewer can override the team outline after construction.
+    if (this.tintSource !== this.sideColor) this.sideTint.set(this.tintSource = this.sideColor);
+    if (!this.silhouette) this.matRim.color.copy(this.sideTint);
     if (this.awakened && !this.silhouette) this.matRim.color.multiplyScalar(1 + 0.095 * sin(time * 9));
     for (const mat of this.materials) {
       mat.userData.cel.uSun.value.copy(sun);
       mat.userData.cel.uAwaken.value = this.awakened ? 1 : 0;
     }
     this.locomotion(dt, a, face, vx, vz);
+    this.morphSun.copy(sun);
+    if (this.headMorph) {
+      this.headMorph.setSun?.(sun);
+      this.headMorph.update?.(o?.morphTime ?? time, this.speed, o?.camelRoar ?? 0, dt);
+    }
     const defRole = (this.role = o?.defRole ?? sample?.defRole ?? this.defRole ?? null);
     this.deny = defRole === 'deny' || defRole === 'chaser';
     const offBall = !this.hasBall && (this.deny || defRole === 'help_shell' || defRole === 'drop');
@@ -1532,44 +1743,65 @@ export class PlayerSkeleton3D {
       for (let j = 0; j < 2; j++) {
         const k = j * 3,
           pump = (j ? -1 : 1) * sin(t * 10) * min(0.5, this.speed * 0.1);
-        this.bones[5 + k].rotation.x = maxJump ? -2.7 : -0.48 + pump;
+        this.bones[5 + k].rotation.x = ft ? -1.04 - 1.67 * this.ftLift : maxJump ? -2.7 : -0.48 + pump;
         this.bones[6 + k].rotation.x = -0.68;
         this.bones[11 + k].rotation.x = -pump;
       }
+      const fall = down ? sat(sample?.knockdownProgress ?? 0) : 0;
+      const prone = !down ? 0 : a === 'knockdown' ? smoothstep(fall, 0, 0.48) : 1 - smoothstep(fall, 0, 1);
+      this.bones[0].rotation.x = (kind === 'screen_hit' ? -1 : 1) * prone * PI / 2;
+      this.bones[0].position.y = 0.94 - 0.77 * prone;
       root.updateMatrixWorld(true);
       this.cut = false;
       return;
     }
-    rim.fromArray(this.side === 'home' ? v.rimPlus : v.rimMinus);
-    const gaze = o?.lookTarget ?? (this.hasBall || a === 'jump_shot' || a === 'dunk' ? rim : ball);
+    const gaze = o?.lookTarget ?? (ft || this.hasBall || a === 'jump_shot' || a === 'dunk' ? rim : ball);
     phase = sat(o?.phase ?? phase);
     this.weigh(a, t, gaze, dt, phase);
     this.basketball(a, t, phase);
-    const move =
-      o?.moveClip ??
-      (a === 'screen_hit_stagger'
-        ? this.hardHit
-          ? 'flop'
-          : 'stumble'
-        : a === 'celebrate'
-          ? ['jumpfist', 'sky', 'siu'][this.index % 3]
-          : null);
-    const mirror = o?.mirror ?? this.recoilX * cos(this.facing) - this.recoilZ * sin(this.facing) < 0;
-    applyMovePose(this, move, o?.moveTime ?? t, dt, { mirror, cut: this.cut, weight: o?.weight ?? 1 });
+    let move = o?.moveClip ?? (a === 'screen_hit_stagger' ? 'stumble' :
+      a === 'celebrate' ? celebrations[this.index % 3] : null);
+    let moveTime = o?.moveTime ?? t;
+    const opts = this.moveOptions;
+    opts.cut = this.cut;
+    opts.weight = o?.weight ?? 1;
+    opts.mirror = o?.mirror ?? (!down && this.recoilX * cos(this.facing) - this.recoilZ * sin(this.facing) < 0);
+    if (down) {
+      const prog = sat(sample?.knockdownProgress ?? t);
+      if (a === 'get_up') {
+        move = kind === 'hard_foul' ? 'upfront' : 'upback';
+        moveTime = prog * (move === 'upfront' ? 1.32 : 1.48);
+      } else {
+        const fall = falls[kind] ?? defaultFall;
+        move = prog < fall.split ? fall.clip : 'writhe';
+        moveTime = prog < fall.split ? lerp(fall.start, fall.end, prog / fall.split)
+          : fall.rest * (prog - fall.split) / (1 - fall.split);
+      }
+    } else if (!o && this.hardHit && this.recoil > 0.52 && !ft && a !== 'jump_shot' && a !== 'dunk' &&
+        a !== 'celebrate' && this.jumpHeight < 0.018) {
+      move = 'stumble';
+      moveTime = 0.18 + this.bumpAge * 2.4;
+      opts.weight = clamp((this.recoil - 0.46) * 1.15, 0, 0.58);
+      opts.cut = true;
+    }
+    applyMovePose(this, move, moveTime, dt, opts);
     const pose = a === 'defensive_slide' && !this.sliding ? 'defensive_chase' :
       a === 'rebound_boxout' && this.jumpHeight > 0.04 ? 'rebound_reach' : a;
     const hand = this.sliding || (this.deny && this.roleW) ? this.contestSide :
       a === 'crossover' || a === 'dribble_drive' || a === 'idle_ready' && this.hasBall ? this.ballHand : '';
-    this.follow((move || pose) + '|' + (defRole || '') + '|' + hand, dt);
+    this.follow(move || pose, dt, defRole, hand);
     // The extra CMU tracks were captured in a different shoe. Ground their
     // standing poses without cancelling the airborne part of a celebration.
-    if (move && this.jumpHeight < 0.018) {
+    const floorMove = floorClips.has(move);
+    if (move && !floorMove && !(airClips.has(move) && this.hip.position.y > 0.94) && this.jumpHeight < 0.018) {
       const margin = min(this.sole(0), this.sole(1)) - SOLE_CLEARANCE;
       const limit = move === 'stumble' || move === 'headhands' ? 0.2 : 0.075;
       this.hip.position.y -= clamp(margin, 0, limit) / root.scale.y;
       this.hip.updateMatrixWorld(true);
     }
-    this.plant(dt, a, !!move);
+    if (floorMove) this.groundFall();
+    else this.plant(dt, a, !!move && opts.weight === 1);
+    this.bumpAge += dt;
     const recovery = Math.exp(-9 * dt);
     this.recoil *= recovery;
     this.recoilX *= recovery;
@@ -1590,6 +1822,9 @@ export class PlayerSkeleton3D {
 
   dispose() {
     this.root.removeFromParent();
+    for (const morph of this.morphs.values()) morph.dispose();
+    this.morphs.clear();
+    this.headMorphMount.removeFromParent();
     this.mixer?.stopAllAction();
     this.mixer?.uncacheRoot(this.model);
     this.clearMeshes();
@@ -1668,7 +1903,7 @@ export class PlayerRigManager {
     for (let i = 0; i < 10; i++) {
       const p = players[i];
       const h = (snap?.speed || 1) / 15;
-      const sample = prevSnap && snap ? blendSnapshotPlayer(p.prevSample, p.sample, snapElapsed * 15, h) : p.sample;
+      const sample = prevSnap && snap ? blendSnapshotPlayer(p.prevSample, p.sample, snapElapsed * 15, h, p.blendedSample) : p.sample;
       p.update(p.cinema ? cinemaDt : dt, time, v, sun, ball, phase, sample);
       temp.copy(p.root.position);
       temp.y = v.floorY + 0.018;
@@ -1687,7 +1922,7 @@ export class PlayerRigManager {
       stamp.updateMatrix();
       rings.setMatrixAt(i, stamp.matrix);
       this.highlights.setMatrixAt(i, stamp.matrix);
-      rings.setColorAt(i, p.hasBall ? gold : teamTint.set(p.sideColor));
+      rings.setColorAt(i, p.hasBall ? gold : p.sideTint);
       const d = 0.25 + 0.44 * p.jumpHeight,
         air = sat(p.jumpHeight / 1.05),
         sScale = 1 - 0.30 * air;

@@ -87,7 +87,7 @@
 }
 .right .duel-ult-tag { margin-left: auto; justify-content: flex-end; }
 .duel-ult-tag span:first-child { color: var(--accent); font: 400 18px/1.15 var(--font-display); }
-#duel-opp-select { max-width: 100%; }
+.duel-side-content.right .comic-select-wrap { max-width: 100%; }
 
 .duel-team-kicker {
   display: inline-block;
@@ -430,7 +430,7 @@
   height: 100%;
 }
 
-/* World-Space Diegetic Overlay Layer (Nameplates, Speech Bubbles, Comic Pop) */
+/* World-space player nameplates */
 .live-world-layer {
   position: absolute;
   inset: 0;
@@ -450,7 +450,7 @@
   white-space: nowrap;
   font: 400 13.5px/1 var(--font-display);
   color: var(--paper-bright);
-  -webkit-text-stroke: 4px #0b1230;
+  -webkit-text-stroke: 4px var(--ink);
   paint-order: stroke fill;
   will-change: transform;
 }
@@ -494,60 +494,6 @@
   border-top: 6px solid var(--paper);
 }
 
-/* Pointer Speech Callout ("球在这儿!") */
-.world-speech {
-  position: absolute;
-  left: 0;
-  top: 0;
-  will-change: transform;
-  background: var(--accent);
-  color: var(--ink);
-  border: 3px solid var(--ink);
-  box-shadow: 4px 4px 0 var(--ink);
-  padding: 4px 10px;
-  font: 400 14px/1 var(--font-display);
-  white-space: nowrap;
-  z-index: 18;
-  animation: speechPop 0.25s var(--ease-bounce) both;
-}
-
-.world-speech.cream {
-  background: var(--paper);
-}
-
-.world-speech::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: -9px;
-  transform: translateX(-50%);
-  border-left: 6px solid transparent;
-  border-right: 6px solid transparent;
-  border-top: 9px solid var(--ink);
-}
-
-@keyframes speechPop {
-  from { scale: 0.4; opacity: 0; }
-  to { scale: 1; opacity: 1; }
-}
-
-/* Jagged Inline SVG Comic Onomatopoeia Burst */
-.world-ono-burst {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  z-index: 22;
-  pointer-events: none;
-  filter: drop-shadow(4px 5px 0 var(--ink));
-  animation: onoBurst 1.15s var(--ease-bounce) both;
-}
-
-@keyframes onoBurst {
-  0%        { transform: translate(-50%, -50%) rotate(var(--r, -6deg)) scale(0.2); opacity: 0; }
-  18%       { transform: translate(-50%, -50%) rotate(var(--r, -6deg)) scale(1.2); opacity: 1; }
-  30%, 76%  { transform: translate(-50%, -50%) rotate(var(--r, -6deg)) scale(1); opacity: 1; }
-  100%      { transform: translate(-50%, -62%) rotate(var(--r, -6deg)) scale(0.84); opacity: 0; }
-}
-
 /* HUD Chrome Wrapper (Clean Mode hides non-essential docks) */
 .live-hud-layer {
   position: absolute;
@@ -574,19 +520,24 @@
   opacity: 1;
 }
 
+.hud-avoidable.has-open-select { opacity: 1 !important; }
+
 /* ---- 3.1 Top-Left Skewed Broadcast Scoreboard (skew(-7deg)) ---- */
 .hud-top-left {
   position: absolute;
   top: 14px;
   left: 16px;
-  pointer-events: auto;
+  pointer-events: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   max-width: min(520px, 60vw);
 }
 
 .hud-scoreboard {
+  pointer-events: auto;
+  align-self: flex-start;
+  max-width: 100%;
   display: inline-flex;
   align-items: stretch;
   background: var(--ink);
@@ -733,11 +684,21 @@
   transition: width 0.25s linear;
 }
 
+.hud-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
 .hud-phase {
   display: flex;
   align-items: center;
-  gap: 8px;
-  align-self: flex-start;
+  min-width: 0;
+  gap: 5px;
   border: 2px solid var(--ink);
   border-radius: 20px;
   padding: 3px 10px 3px 3px;
@@ -753,8 +714,169 @@
   font: inherit;
   font-size: 12px;
 }
-.hud-phase.is-screen { color: var(--ink); background: var(--accent); }
-.hud-phase.is-screen b { color: var(--accent); background: var(--ink); }
+.hud-phase:is(.is-screen, .is-freethrow) { color: var(--ink); background: var(--accent); }
+.hud-phase:is(.is-screen, .is-freethrow) b { color: var(--accent); background: var(--ink); }
+.hud-phase span, .hud-whistle-label, .hud-foul-detail, .hud-ft-shooter,
+.hud-pbp-line span, .callout-3tier > * {
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-officiating-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 8px;
+  background: var(--ink);
+  color: var(--paper);
+  border: 2px solid var(--paper);
+  box-shadow: 3px 4px 0 var(--ink);
+  font: 400 13px/1.2 var(--font-display);
+  pointer-events: none;
+}
+.hud-officiating-strip.is-nocall {
+  background: var(--accent);
+  color: var(--ink);
+  border: 2.5px solid var(--ink);
+  box-shadow: inset 4px 0 0 var(--red), 3px 4px 0 var(--ink);
+}
+.hud-officiating-strip.is-foul { border-left: 4px solid var(--red); }
+.is-foul .hud-whistle-chip { background: var(--red); color: var(--paper); }
+.hud-whistle-chip {
+  flex: none;
+  padding: 3px 7px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--ink);
+  font: 400 12px/1 var(--font-display);
+}
+.hud-whistle-chip.is-nocall-chip { background: var(--ink); color: var(--accent); }
+.hud-foul-detail { font: 400 12px/1.2 var(--font-body); }
+.hud-officiating-strip.is-freethrow { border-left: 4px solid var(--accent); }
+.hud-officiating-strip b {
+  color: var(--accent);
+  font: 600 14px/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.hud-ft-dots { display: inline-flex; gap: 3px; }
+.hud-ft-dot {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  color: var(--ink-muted);
+  background: var(--ink-row);
+  border-radius: 50%;
+  font: 700 11px/1 var(--font-body);
+}
+.hud-ft-dot.is-made { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.hud-ft-dot.is-miss { color: var(--red); background: var(--paper); }
+.hud-ft-dot.is-current { color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
+
+/* Keep the entire print, including its shadow, inside the 23–32% sky strip. */
+.hud-pergola-band {
+  position: absolute;
+  inset: 23% 0 68%;
+  --burst-width: min(216px, max(165px, 14.5vw), 26vh);
+  --burst-height: min(84px, 7.1vh);
+  overflow: clip;
+  pointer-events: none;
+}
+.pergola-burst {
+  position: absolute;
+  top: min(2vh, 4.25vh - var(--burst-height) / 2);
+  left: 50%;
+  width: var(--burst-width);
+  height: var(--burst-height);
+  translate: -50% 0;
+  rotate: -1.5deg;
+  pointer-events: none;
+  container-type: size;
+}
+.pergola-burst.is-obstructing { visibility: hidden; }
+.pergola-burst[data-lane="left"] { left: 24%; rotate: -3deg; }
+.pergola-burst[data-lane="right"] { left: 76%; rotate: 2.5deg; }
+[data-drawer="compact"] .pergola-burst[data-lane="right"] {
+  left: clamp(66.25%, 100% - 294px - var(--burst-width) / 2, 74%);
+}
+[data-drawer="expanded"] .pergola-burst[data-lane="right"] { left: 66.25%; }
+.pergola-burst:not(:only-child) { height: min(var(--burst-height), 6.45vh); top: .8vh; }
+.pergola-burst + .pergola-burst { top: auto; bottom: 1vh; }
+/* The free-throw close-up lifts the rim to ~32% of the viewport. */
+@media (min-height: 561px) {
+  .pergola-burst.is-at-line:only-child {
+    top: .65vh;
+    width: min(var(--burst-width), 18vh);
+    height: min(var(--burst-height), 4.9vh);
+  }
+}
+.pergola-burst.tone-gold { --burst-fill: var(--accent); color: var(--ink); }
+.pergola-burst.tone-red { --burst-fill: var(--red); color: var(--paper); }
+.pergola-burst.tone-blue { --burst-fill: var(--blue); color: var(--paper); }
+.pergola-burst.tone-ink { --burst-fill: var(--ink); color: var(--accent); }
+.pergola-print {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: 400 min(21cqw, 58cqh)/1 var(--font-display);
+  animation: pergolaPop 1.25s var(--ease-snap) both;
+}
+.pergola-print svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(5px 6px 0 var(--ink));
+}
+.pergola-text, .pergola-tag {
+  position: relative;
+  white-space: nowrap;
+  max-width: 80cqw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pergola-text {
+  padding: .065em .1em;
+  letter-spacing: .015em;
+  -webkit-text-stroke: 1px var(--ink);
+  paint-order: stroke fill;
+}
+.pergola-text.is-long { font-size: min(14cqw, 51cqh); }
+:is(.tone-blue, .tone-red) .pergola-text { -webkit-text-stroke-width: .19em; }
+.tone-gold .pergola-text { -webkit-text-stroke: .13em var(--accent); }
+.tone-ink .pergola-text { -webkit-text-stroke-color: var(--accent); }
+.pergola-tag {
+  position: absolute;
+  bottom: -2px;
+  padding: 1px 8px;
+  background: var(--ink);
+  color: var(--paper);
+  border-left: 4px solid var(--accent);
+  font: 400 clamp(10px, 18cqh, 14px)/1.1 var(--font-display);
+  transform: translateX(6%) rotate(-2deg) skew(-7deg);
+}
+@container (min-height: 43px) {
+  .pergola-text:has(+ .pergola-tag) { translate: 0 -8cqh; }
+}
+@container (height < 43px) {
+  .pergola-tag { display: none; }
+}
+@keyframes pergolaPop {
+  0% { opacity: 0; transform: scale(.35); }
+  11% { opacity: 1; transform: scale(1.07); }
+  21%, 86% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: translateY(-5%) scale(.68); }
+}
+
+.hud-callout-stack:empty, .hud-pbp-feed:empty,
+.hud-callout-stack:not(:empty) + .hud-pbp-feed { display: none; }
 
 /* Compact Scorer Pills & Play-by-Play Log Underneath Scoreboard */
 .hud-pbp-feed {
@@ -762,6 +884,7 @@
   flex-direction: column;
   gap: 4px;
   padding-left: 4px;
+  max-width: 280px;
 }
 
 .hud-pbp-line {
@@ -769,7 +892,8 @@
   align-items: center;
   gap: 6px;
   width: fit-content;
-  background: rgba(13, 20, 48, 0.9);
+  max-width: 100%;
+  background: var(--ink);
   color: var(--paper);
   border: 2px solid var(--paper);
   border-left: 5px solid var(--dv-team-a);
@@ -787,6 +911,7 @@
 }
 
 .hud-pbp-tag {
+  flex: none;
   font: 600 11px/1 var(--font-num);
   background: var(--accent);
   color: var(--ink);
@@ -796,7 +921,8 @@
 /* ---- 3.2 Broadcast toolbar & live match center ---- */
 .hud-top-right {
   position: absolute;
-  top: 14px;
+  --tools-top: 14px;
+  top: var(--tools-top);
   right: 16px;
   bottom: 204px;
   display: flex;
@@ -981,16 +1107,13 @@
   border-top: 1.5px solid var(--ink-row);
 }
 
-/* ---- 3.3 Mid-Left 3-Tier Stacked Narrative Callout ---- */
+/* ---- 3.3 Narrative tucked beneath the upper-left impact rail ---- */
 .hud-callout-stack {
-  position: absolute;
-  left: 16px;
-  top: 44%;
-  transform: translateY(-50%);
+  position: static;
+  transform: none;
   pointer-events: none;
-  z-index: 22;
-  filter: drop-shadow(6px 7px 0 var(--ink));
-  max-width: 340px;
+  filter: drop-shadow(4px 5px 0 var(--ink));
+  max-width: 252px;
 }
 
 .callout-3tier {
@@ -1010,8 +1133,8 @@
   color: var(--paper);
   border: 2.5px solid var(--ink);
   border-bottom: none;
-  padding: 2px 10px;
-  font: 400 13px/1.1 var(--font-display);
+  padding: 2px 8px;
+  font: 400 11.5px/1.1 var(--font-display);
 }
 
 .callout-t1.side-away {
@@ -1021,9 +1144,9 @@
 .callout-t2 {
   background: var(--ink);
   color: var(--paper);
-  border: 3px solid var(--paper);
-  padding: 7px 14px;
-  font: 400 24px/1.05 var(--font-display);
+  border: 2.5px solid var(--paper);
+  padding: 4px 10px;
+  font: 400 17px/1.05 var(--font-display);
 }
 
 .callout-t3 {
@@ -1031,8 +1154,8 @@
   color: var(--ink);
   border: 2.5px solid var(--ink);
   border-top: none;
-  padding: 4px 12px;
-  font: 500 12.5px/1.25 var(--font-body);
+  padding: 3px 9px;
+  font: 500 11.5px/1.25 var(--font-body);
 }
 
 /* Skill Pre-Cast Edge Cut-In Banner (Top-Right Edge) */
@@ -1218,18 +1341,21 @@
 
 .hud-tactic-toggles {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px;
 }
 
-.hud-mini-select {
-  background: var(--ink-row);
-  color: var(--paper);
-  border: 2px solid var(--ink-hover);
-  padding: 4px 6px;
-  font: 400 12.5px/1.1 var(--font-display);
-  cursor: pointer;
+.hud-tactic-toggles .comic-select-wrap { min-width: 0; width: 100%; }
+.hud-tactic-toggles .cs-trigger { font-size: 12px; gap: 3px; }
+.hud-tactic-toggles .cs-value {
+  min-width: 0;
+  white-space: normal;
+  text-wrap: balance;
+  line-height: 1.05;
+  text-align: center;
 }
+.hud-tactic-toggles .cs-chevron { flex-basis: 18px; }
+.hud-tactic-toggles .cs-meta { padding-inline: 2px; font-size: 11px; }
 
 .hud-console-actions {
   display: grid;
@@ -1486,6 +1612,11 @@
 }
 @media (max-width: 760px) {
   .duel-stage { grid-template-rows: auto minmax(45vw, 1fr) auto; }
+  .duel-side-content.right .cs-trigger { gap: 4px; font-size: 14px; padding-left: 3px; }
+  .duel-side-content.right .cs-badge { padding: 4px; font-size: 12px; }
+  .duel-side-content.right .cs-chevron { flex-basis: 22px; }
+  .duel-side-content.right .cs-main { gap: 4px; flex-wrap: wrap; }
+  .duel-side-content.right .cs-meta { max-width: 100%; font-size: 11px; padding: 1px 4px; }
   .duel-team-title { font-size: clamp(22px, 5.5vw, 36px); -webkit-text-stroke-width: 4px; }
   .duel-team-meta, .duel-ult-tag { font-size: 12px; padding: 5px; }
   .duel-ult-tag span:first-child { font-size: 15px; }
@@ -1501,10 +1632,14 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .duel-graphic-left, .duel-graphic-right, .duel-vs-emblem { animation: none; }
+  .pergola-print, .callout-3tier { animation: none; }
 }
 
 @media (max-width: 1120px) {
   .hud-top-left { max-width: 425px; }
+  .hud-status-row:has(.hud-officiating-strip:not([hidden])) .hud-phase { padding-right: 3px; }
+  .hud-status-row:has(.hud-officiating-strip:not([hidden])) .hud-phase span { display: none; }
+  .hud-officiating-strip { gap: 4px; padding-inline: 6px; }
   .hud-sb-team { padding-inline: 7px; gap: 4px; }
   .hud-sb-name { font-size: 16px; }
   .hud-sb-score-seg { padding-inline: 7px; gap: 3px; }
@@ -1515,7 +1650,7 @@
 /* Keep both substitution rows usable on portrait screens. */
 @media (max-width: 880px) {
   .hud-top-left { top: 6px; left: 10px; max-width: calc(100vw - 20px); gap: 5px; }
-  .hud-scoreboard { height: 48px; }
+  .hud-scoreboard { height: 48px; width: 100%; }
   .hud-sb-team { flex: 1; padding-inline: 5px; }
   .hud-sb-twinbars { display: none; }
   .hud-sb-name { font-size: clamp(11px, 3.5vw, 15px); }
@@ -1524,9 +1659,12 @@
   .hud-sb-num { min-width: 25px; font-size: 23px; }
   .hud-sb-score-seg { padding-inline: 4px; }
   .hud-sb-arrow { font-size: 10px; }
-  .hud-phase { margin-top: 47px; font-size: 12px; max-width: calc(100vw - 20px); }
+  .hud-status-row { margin-top: 48px; gap: 4px; }
+  .hud-phase { font-size: 12px; flex: none; max-width: 100%; }
+  .hud-pergola-band { --burst-width: min(162px, 21vw, 26vh); --burst-height: min(66px, 7vh); }
+  .hud-callout-stack { max-width: min(252px, 43vw); }
   .hud-pbp-feed { display: none; }
-  .hud-top-right { left: 8px; top: 60px; right: 8px; bottom: 272px; gap: 39px; }
+  .hud-top-right { left: 8px; --tools-top: 60px; right: 8px; bottom: 272px; }
   .hud-toolbar {
     width: 100%;
     max-width: none;
@@ -1540,8 +1678,6 @@
   .hud-ministats.is-expanded { width: min(440px, 100vw - 16px); max-height: none; }
   .hud-ministats { transition: opacity 55ms linear; }
   .hud-top-right:has(.is-expanded) { bottom: 10px; }
-  .hud-callout-stack { max-width: 46vw; left: 8px; top: 48%; }
-  .callout-t2 { font-size: 17px; }
   .hud-bottom-right { bottom: 123px; right: 10px; gap: 10px; }
   .hud-roster-row { gap: 4px; }
   .hud-player-card, .hud-player-card.is-bench { width: min(84px, (100vw - 36px) / 5); padding: 3px; }
@@ -1554,20 +1690,69 @@
   .hud-coach-console { width: min(380px, 100vw - 16px); padding: 5px; gap: 4px; }
   .hud-formation-popover { width: min(316px, 100vw - 20px); max-height: calc(100vh - 214px); overflow: auto; }
   .hud-bottom-left:has(.open) { z-index: 25; }
-  .hud-mini-select { min-width: 0; }
   .hud-skill-cutin { top: 152px; width: min(320px, 100vw - 295px); }
   .live-hud-layer[data-drawer="expanded"] .hud-skill-cutin { top: 152px; }
+}
+/* A narrow drawer cannot share the right third with a full-size burst.
+   Reserve the strip even between plays so the controls never jump. */
+@media (max-width: 1720px) {
+  .hud-ministats.is-expanded {
+    position: absolute;
+    inset: calc(33vh - var(--tools-top)) 0 0 auto;
+  }
+  [data-drawer="expanded"] .pergola-burst[data-lane="right"] { left: 70%; }
+}
+@media (max-width: 1120px) {
+  .hud-ministats:not(.is-expanded) {
+    position: absolute;
+    top: calc(33vh - var(--tools-top));
+    right: 0;
+    max-height: min(30vh, 100% - 33vh + var(--tools-top));
+  }
+  [data-drawer="compact"] .pergola-burst[data-lane="right"] { left: 74%; }
+  .pergola-burst:not(:only-child) { width: min(17vw, var(--burst-width)); }
+}
+@media (max-height: 860px), (max-width: 880px) {
+  .callout-3tier { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: stretch; width: fit-content; max-width: 100%; }
+  .callout-t1 { display: flex; align-items: center; border: 2px solid var(--ink); }
+  .callout-t2 { font-size: 15px; padding: 3px 6px; }
+  .callout-t3 { grid-column: 1 / -1; }
+}
+@media (max-height: 780px), (max-width: 880px) and (max-height: 870px) {
+  .callout-t3, .hud-pbp-line + .hud-pbp-line { display: none; }
+}
+@media (max-height: 675px), (max-width: 880px) and (max-height: 775px) {
+  .hud-callout-stack, .hud-pbp-feed { display: none; }
+}
+@media (max-width: 880px) and (max-height: 640px) {
+  .hud-top-left { top: 3px; gap: 2px; }
+  .hud-scoreboard { height: 42px; }
+  .hud-top-right { --tools-top: 48px; }
+  .hud-toolbar { padding-block: 2px; }
+  .hud-tool-btn { padding-block: 3px; }
+  .hud-status-row { margin-top: 36px; }
 }
 @media (max-width: 700px) {
   .hud-sb-team { justify-content: center; }
   .hud-top-left { width: calc(100vw - 20px); }
   .hud-sb-name { overflow: hidden; text-overflow: ellipsis; }
   .hud-sb-team { min-width: 0; }
-  .hud-ministats:not(.is-expanded) { max-height: 22vh; }
+  .hud-ministats:not(.is-expanded) { max-height: 22vh; width: min(260px, 46vw); }
+  .hud-officiating-strip { font-size: 12px; }
+  .hud-ft-dots { gap: 2px; }
+  .hud-pergola-band { --burst-width: min(150px, 36vw, 26vh); --burst-height: min(60px, 7vh, 15vw); }
+  .pergola-burst:not(:only-child) { width: var(--burst-width); }
+  .hud-pergola-band:has([data-lane="center"]) .pergola-burst:not(:only-child) {
+    width: min(var(--burst-width), 26vw);
+    height: min(var(--burst-height), 6.45vh, 12vw);
+  }
+  .hud-pergola-band:has([data-lane="center"]) .pergola-burst[data-lane="left"] { left: 19%; }
+  .hud-pergola-band:has([data-lane="center"]) .pergola-burst[data-lane="right"] { left: 81%; }
+  .hud-callout-stack { max-width: min(252px, 46vw); }
+  .callout-t2 { font-size: 15px; }
   .ms-compact .ms-title { position: sticky; top: 0; z-index: 1; background: var(--ink); }
   .hud-card-head .rating-pill { min-width: 20px; padding: 0 1px; font-size: 11px; }
   .hud-card-head .rating-pill.star { font-size: 10px; }
-  .hud-callout-stack { top: 50%; }
   .live-hud-layer[data-drawer] .hud-skill-cutin {
     top: auto;
     right: 12px;
@@ -1581,9 +1766,7 @@
     max-height: 112px;
     overflow: hidden;
   }
-  .live-hud-layer[data-drawer="expanded"]:has(.hud-skill-cutin) .hud-top-right {
-    gap: 164px;
-  }
+  .hud-ft-shooter { flex-shrink: 2; }
   .skill-cutin-headshot { width: 52px; height: 45px; }
   .skill-cutin-info { padding: 3px 6px; }
   .hud-final-poster { padding: 16px; }
@@ -1605,27 +1788,64 @@
   .hud-top-left { gap: 3px; }
 }
 @media (max-width: 380px) {
+  .hud-officiating-strip { padding-inline: 3px; gap: 3px; }
+  .hud-ft-dot { width: 13px; height: 13px; }
+  .hud-phase b { padding-inline: 5px; }
   .hud-card-pos { display: none; }
   .hud-act-btn { font-size: 12px; }
 }
 @media (max-height: 560px) {
-  .hud-top-right { bottom: 150px; }
+  .hud-status-row { gap: 4px; }
+  .hud-officiating-strip { min-height: 25px; font-size: 12px; }
+  .hud-callout-stack, .pergola-tag { display: none; }
+  .pergola-print svg { filter: drop-shadow(3px 3px 0 var(--ink)); }
+  .hud-top-right { bottom: 164px; }
   .hud-top-right:has(.is-expanded) { bottom: 8px; }
   .hud-final-overlay { overflow-y: auto; align-items: flex-start; }
   .hud-formation-popover { overflow: auto; max-height: calc(100vh - 155px); }
   .hud-pbp-feed { display: none; }
 }
-@media (min-width: 680px) and (max-width: 880px) and (max-height: 560px) {
-  .hud-bottom-right { bottom: 12px; }
+@media (min-width: 560px) and (max-width: 880px) and (max-height: 560px) {
+  .hud-bottom-right { bottom: 12px; max-width: calc(100vw - 325px); }
   .hud-player-card, .hud-player-card.is-bench { width: calc((100vw - 345px) / 5); }
   .hud-coach-console { width: 300px; }
+  .hud-top-right { bottom: 136px; }
+}
+@media (min-width: 560px) and (max-width: 679px) and (max-height: 560px) {
+  .hud-card-pos { display: none; }
+  .hud-card-num { font-size: 11px; }
+}
+@media (max-height: 370px) {
+  .hud-top-left { gap: 2px; }
+  .hud-phase { padding-block: 1px; }
+}
+@media (max-height: 520px) {
+  .hud-top-left { left: 9px; top: 3px; }
+  .hud-scoreboard { height: 40px; }
+  .hud-sb-time { font-size: 15px; }
+  .hud-sb-shotclock { font-size: 11px; margin-top: 0; padding-block: 0; }
+  .hud-sb-clock-seg { padding: 1px 4px 4px; min-width: 63px; }
+  .hud-toolbar { flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }
+  .hud-toolbar > * { flex: none; }
+  .hud-tool-btn { padding-block: 3px; }
+  .hud-status-row { margin-top: 0; }
+  .hud-phase, .hud-officiating-strip { padding-block: 1px; }
+  .hud-top-right { --tools-top: 5px; }
+}
+@media (max-width: 880px) and (max-height: 520px) {
+  .hud-top-left { width: calc(100vw - 20px); }
+  .hud-scoreboard { width: min(338px, 100vw - 104px); }
+  .hud-top-right { left: min(354px, 100vw - 88px); }
+  .hud-sb-name { font-size: 12px; }
+  .hud-sb-num { min-width: 18px; font-size: 19px; }
+  .hud-sb-score-seg { padding-inline: 2px; gap: 2px; }
 }
 
 /* Coach selection and the two-line scouting strip. */
 .hud-pbp-line.is-ultimate { border-color: var(--accent); }
 .hud-pbp-line.is-ultimate .hud-pbp-tag { font: 400 13px/1.2 var(--font-display); }
 .hud-coach-console { padding: 6px 9px; gap: 4px; }
-.hud-coach-console .hud-int-btn, .hud-coach-console .hud-mini-select { padding-block: 3px; }
+.hud-coach-console .hud-int-btn { padding-block: 3px; }
 .hud-coach-console .hud-console-actions { grid-template-columns: .84fr 1fr 1.47fr; }
 .hud-coach-console .hud-act-btn { padding-inline: 2px; white-space: nowrap; }
 .hud-awaken-preview {
@@ -1686,13 +1906,17 @@
   font: 400 12px/1.15 var(--font-display);
   margin-bottom: 2px;
 }
-@media (max-width: 880px) and (min-height: 561px), (max-width: 679px) {
+@media (max-width: 880px) and (min-height: 561px), (max-width: 559px) {
   .hud-bottom-right { bottom: 166px; }
-  .hud-top-right { bottom: 304px; }
+  .hud-top-right { bottom: min(304px, 55vh); }
   .hud-coach-console { padding: 5px; }
   .hud-awakened-badge { font-size: 11px; }
   .hud-awaken-toast { bottom: calc(100% + 142px); }
 }
+
+/* An independent legacy cut-in can arrive during the same play. */
+.hud-pergola-band:not(:empty) ~ #hud-skill-cutin-slot { visibility: hidden; }
+.live-hud-layer:has(.pergola-burst) .hud-ministats { transition-property: opacity; }
 
 /* Signature cinema. Keep the actual fast-forward controls reachable throughout. */
 .is-ult-cinema .live-hud-layer { z-index: 96; }
@@ -1766,7 +1990,27 @@
   transform: skew(7deg);
 }
 .ult-omen-header { border-left: 7px solid var(--ult-c1); }
-.ult-omen-header > span:first-child, .ult-omen-copy > span:first-child,
+.ult-badge-chip {
+  display: inline-block;
+  vertical-align: middle;
+  padding: 3px 8px;
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  box-shadow: 2px 2px 0 var(--ink);
+  color: var(--paper);
+  background: var(--red);
+  font: 400 clamp(14px, .8em, 19px)/1.1 var(--font-display);
+  white-space: nowrap;
+  transform: skew(-7deg);
+}
+.ult-badge-chip.is-guard { background: var(--blue); }
+.ult-badge-chip.is-awaken { background: var(--accent); color: var(--ink); }
+.ult-badge-chip.is-camel {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: inset 4px 0 0 var(--red), 2px 2px 0 var(--ink);
+}
+.ult-omen-copy > span:first-child,
 .ult-result-tag .num, .ult-overdrive, .ult-byline .num {
   background: var(--accent);
   color: var(--ink);
@@ -1973,7 +2217,7 @@
   transform: rotate(-2deg);
   animation: ult-slide 200ms var(--ease-snap) both;
 }
-.ult-caption span { display: block; font-size: .7em; }
+.ult-caption .ult-reason { display: block; font-size: .7em; margin-top: 4px; }
 
 /* 04 — verdict stays readable as the HUD returns. */
 .ult-verdict {
