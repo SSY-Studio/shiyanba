@@ -62,6 +62,7 @@ flowchart LR
 
 | 分组 | 方法 & 路径 | 职责与核心返回体 |
 |---|---|---|
+| 联机登录 | `POST /api/online/login` | 使用 `{ clubName, password }` 登录，球队名去除首尾空格后匹配。教练名用于展示。 |
 | 联赛赛季 | `GET /api/league/state` | `{ season, day, userTeamId, teams, standings, nextGame, news, recentMatches }` |
 | 联赛赛季 | `POST /api/league/advance` | 模拟当日 AI 比赛并推进日程，返回最新联赛态 |
 | 联赛赛季 | `POST /api/league/reset` | 重置 SQLite 回到初始赛季并重播种子数据 |

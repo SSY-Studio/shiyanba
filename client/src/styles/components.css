@@ -2,7 +2,7 @@
    COURT BOSS // Signature Controls, Containers, Cards & Comic Motion Library
    ========================================================================== */
 
-/* ---- Top Navigation Bar (62px Midnight Ink + 3px Cream Rule) ---- */
+/* ---- Top Navigation Bar ---- */
 .topbar {
   position: fixed;
   top: 0;
@@ -172,6 +172,26 @@
   background: var(--accent);
   color: var(--ink);
   border-color: var(--paper);
+}
+
+@media (min-width: 1650px) {
+  :root { --topbar-h: clamp(62px, 3.25vw, 102px); }
+
+  .topbar {
+    padding-inline: 2vw;
+    font-size: clamp(16px, .88vw, 30px);
+  }
+
+  .topbar .nav-btn,
+  .topbar .quick-live-cta,
+  .topbar .topbar-user-group button {
+    font-size: 1em;
+    padding: .48em .7em;
+  }
+
+  .topbar .brand-title strong { font-size: 1.4em; }
+  .topbar .nav-en, .topbar .brand-title span { font-size: .65em; }
+  .topbar .season-chip { font-size: .82em; }
 }
 
 /* ---- Four Container Archetypes ---- */
@@ -694,7 +714,9 @@
   inset: 0;
   pointer-events: none;
   z-index: 9;
-  box-shadow: inset 0 0 0 8px #fff3da;
+  --frame-width: clamp(4px, 2.7cqw, 10px);
+  --frame-color: #fff3da;
+  box-shadow: inset 0 0 0 var(--frame-width) var(--frame-color);
 }
 
 .card-cream-frame::before,
@@ -702,8 +724,8 @@
   content: "";
   position: absolute;
   width: 34%;
-  height: 8px;
-  background: #fff3da;
+  height: var(--frame-width);
+  background: var(--frame-color);
   transform-origin: center;
 }
 
@@ -998,7 +1020,7 @@
   transition: transform 0.52s var(--ease-snap);
 }
 
-.card-3d-stage:hover .card-3d-inner {
+.card-3d-stage:hover:not(.is-flipped) .card-3d-inner {
   transition-duration: 0.12s;
 }
 

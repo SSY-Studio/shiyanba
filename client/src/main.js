@@ -201,7 +201,7 @@ function bootstrap() {
           <div class="cover-banner">LNSY 3D 校园篮球教练联机联赛</div>
           <div class="cover-issue">INVITE ONLY <b>// S4 ONLINE</b></div>
         </div>
-        <div id="cover-layer-hero"><img src="/assets/coach-hero.webp" fetchpriority="high" alt="燃篮主帅主教练"></div>
+        <div id="cover-layer-hero"><img src="/assets/coach-full.webp" fetchpriority="high" alt="燃篮主帅主教练"></div>
         <div id="cover-layer-prop"><img src="/assets/prop-ball.webp" alt="赛璐璐篮球"></div>
         <span class="sticker-tag">🔥 实名球队 · 真人实时 PvP · 离线 AI 守擂!!</span>
       </div>
@@ -242,7 +242,7 @@ function bootstrap() {
           <label>密码<input type="password" name="password" required minlength="4" maxlength="40" autocomplete="new-password" placeholder="设置登录密码 (至少4位)"></label>
           <label>邀请码<input name="inviteCode" required autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="输入管理员发放的邀请码 CB-XXXX-XXXX"></label>
           <p>凭球馆管理员发放的邀请码建队注册；球队名与教练名将同步展示在全站球馆与实时战报中。</p>` : `
-          <label>球队名 / 教练名<input name="clubName" required autocomplete="username" placeholder="输入球队名或教练名，如 福黑会"></label>
+          <label>球队名<input name="clubName" required autocomplete="username" placeholder="输入注册时的球队名"></label>
           <label>密码<input type="password" name="password" required autocomplete="current-password" placeholder="输入球队密码"></label>`}
         <p class="auth-error" role="alert" hidden></p>
         <button type="submit" class="btn-racing">${register ? '凭邀请码建队注册 →' : '登录球馆 →'}</button>`;

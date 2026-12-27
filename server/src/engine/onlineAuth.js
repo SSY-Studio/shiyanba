@@ -109,17 +109,11 @@ export function register(db, { clubName, coachName, password, inviteCode } = {},
   });
 }
 
-export function login(db, { clubName, coachName, identifier, password } = {}, { now = Date.now } = {}) {
-  const name = [clubName, coachName, identifier]
-    .map(value => typeof value === 'string' ? value.trim() : '').find(Boolean);
+export function login(db, { clubName, password } = {}, { now = Date.now } = {}) {
+  const name = typeof clubName === 'string' ? clubName.trim() : '';
   if (!name || typeof password !== 'string') fail('球队名或密码错误', 401);
   return transaction(db, () => {
-    let row = db.prepare('SELECT id, password FROM online_users WHERE club_name=?').get(name);
-    if (!row) {
-      const coaches = db.prepare('SELECT id, password FROM online_users WHERE coach_name=? LIMIT 2').all(name);
-      if (coaches.length > 1) fail('存在同名教练，请使用球队名登录', 409);
-      row = coaches[0];
-    }
+    const row = db.prepare('SELECT id, password FROM online_users WHERE club_name=?').get(name);
     if (!row || row.password !== password) fail('球队名或密码错误', 401);
     const timestamp = now();
     const seenAt = new Date(timestamp).toISOString();

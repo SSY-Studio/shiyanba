@@ -51,15 +51,72 @@ export function mountParallaxStage({ wordmarkEl, heroEl, propEl, heroTilt = -2.4
   };
 }
 
+async function mountCardReel(reel, ctx) {
+  const track = reel.querySelector('.reel-track');
+  const toggle = reel.querySelector('[data-reel="pause"]');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let paused = reduced.matches;
+
+  function syncToggle() {
+    toggle.textContent = paused ? '▶' : 'Ⅱ';
+    toggle.setAttribute('aria-label', paused ? '播放球员卡' : '暂停球员卡');
+  }
+
+  function step(direction) {
+    const first = track.firstElementChild;
+    const next = first?.nextElementSibling;
+    const end = track.scrollWidth - track.clientWidth;
+    if (!next || end <= 1) return;
+    const stride = next.offsetLeft - first.offsetLeft;
+    const wrap = direction > 0 ? track.scrollLeft >= end - 1 : track.scrollLeft <= 1;
+    const left = wrap ? (direction > 0 ? 0 : end) : track.scrollLeft + direction * stride;
+    track.scrollTo({ left, behavior: reduced.matches || wrap ? 'instant' : 'smooth' });
+  }
+
+  const [{ players }, { renderCardFrontHTML }] = await Promise.all([
+    api.getCatalog24(), import('./helpers.js'),
+  ]);
+  if (!reel.isConnected) return;
+  if (!players.length) throw new Error('暂无球员卡');
+  track.innerHTML = players.map(player => `
+    <button class="card-shell" data-player-id="${escapeHtml(player.id)}"
+      aria-label="在卡库查看 ${escapeHtml(player.nameCn)}">${renderCardFrontHTML(player)}</button>`).join('');
+  reel.querySelector('.reel-controls').hidden = false;
+  syncToggle();
+  reel.onclick = (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.playerId) ctx.navigate('cards', button.dataset.playerId);
+    if (button.dataset.reel === 'prev') step(-1);
+    if (button.dataset.reel === 'next') step(1);
+    if (button === toggle) {
+      paused = !paused;
+      syncToggle();
+    }
+  };
+
+  function syncMotion() {
+    paused = reduced.matches;
+    syncToggle();
+  }
+  reduced.addEventListener('change', syncMotion);
+  const timer = setInterval(() => {
+    if (paused || document.hidden || track.matches(':hover, :focus-within')) return;
+    step(1);
+  }, 3200);
+  return () => {
+    clearInterval(timer);
+    reduced.removeEventListener('change', syncMotion);
+  };
+}
+
 export function createLobbyView(root, ctx) {
   let stopParallax = null;
+  let stopReel = null;
   let advancing = false;
 
   function render(state) {
-    if (stopParallax) {
-      stopParallax();
-      stopParallax = null;
-    }
+    unmount();
 
     const userTeamId = state.userTeamId || 'crimson_flame';
     const rawTeams = state.teams || [];
@@ -127,37 +184,46 @@ export function createLobbyView(root, ctx) {
         <button data-mode="classic"><span>联机对战 <b>ONLINE</b></span><small>邀请码注册 · 真人联机 PvP · 离线 AI 友谊赛 · 积分排行榜</small></button>
       </nav>
       <div class="lobby-stage">
-        <!-- Left Sticky 5-Layer 2.5D Poster Stage -->
-        <div class="lobby-poster-zone">
-          <div id="lobby-layer-wordmark" class="stage-layer-wordmark">
-            <h1 class="extruded-wordmark hero-wordmark-en">COURT<br />BOSS</h1>
-            <div class="hero-wordmark-cn">${escapeHtml(clubName)} · 主教练 ${escapeHtml(coachName)} 指挥台</div>
+        <div class="lobby-showcase">
+          <div class="lobby-poster-zone">
+            <div id="lobby-layer-wordmark" class="stage-layer-wordmark">
+              <h1 class="extruded-wordmark hero-wordmark-en">COURT<br />BOSS</h1>
+              <div class="hero-wordmark-cn">${escapeHtml(clubName)} · 主教练 ${escapeHtml(coachName)}</div>
+            </div>
+            <div class="lobby-issue-stamp">
+              S${escapeHtml(seasonNum)} · DAY ${escapeHtml(dayNum)}
+              <b>#${ourRank}</b>
+              LEAGUE RANK
+            </div>
+            <div id="lobby-layer-hero" class="stage-layer-hero">
+              <img src="/assets/coach-full.webp" fetchpriority="high" alt="${escapeHtml(clubName)}主教练 ${escapeHtml(coachName)}" />
+            </div>
+            <div id="lobby-layer-prop" class="stage-layer-prop">
+              <img src="/assets/prop-ball.webp" alt="" />
+            </div>
+            <div class="stage-callout-sticker">
+              <span class="sticker-tag">${escapeHtml(streakLabel)}</span>
+            </div>
           </div>
 
-          <div class="lobby-issue-stamp">
-            S${escapeHtml(seasonNum)} · DAY ${escapeHtml(dayNum)}
-            <b>#${ourRank}</b>
-            LEAGUE RANK
-          </div>
-
-          <div id="lobby-layer-hero" class="stage-layer-hero">
-            <img src="/assets/coach-hero.webp" fetchpriority="high" alt="${escapeHtml(clubName)}主教练 ${escapeHtml(coachName)}" />
-          </div>
-
-          <div id="lobby-layer-prop" class="stage-layer-prop">
-            <img src="/assets/prop-ball.webp" alt="赛璐璐篮球" />
-          </div>
-
-          <div class="stage-callout-sticker">
-            <span class="sticker-tag">${escapeHtml(streakLabel)}</span>
-          </div>
+          <section class="card-reel ink-dock" aria-label="王牌球员轮播">
+            <div class="dock-head">
+              <h2 class="dock-title">王牌球员</h2>
+              <div class="reel-controls" hidden>
+                <button data-reel="prev" aria-label="上一张球员卡">‹</button>
+                <button data-reel="pause" aria-label="暂停球员卡">Ⅱ</button>
+                <button data-reel="next" aria-label="下一张球员卡">›</button>
+              </div>
+            </div>
+            <div class="reel-track">正在加载球员卡…</div>
+          </section>
         </div>
 
         <!-- Layer 4: Static Anchored Foreground Docks -->
         <div class="lobby-dock-stack">
           <!-- Next Matchup Dock -->
-          <div class="ink-dock" style="padding:18px;">
-            <div class="dock-head" style="padding:0 0 11px;margin-bottom:13px;">
+          <div class="ink-dock">
+            <div class="dock-head">
               <h2 class="dock-title">下一场校园焦点战</h2>
               <span class="dock-sub">SEASON ${escapeHtml(seasonNum)} · DAY ${escapeHtml(dayNum)} TIP-OFF</span>
             </div>
@@ -203,10 +269,10 @@ export function createLobbyView(root, ctx) {
           </div>
 
           <!-- League Standings Dock (Full-Row Paper Inversion for Our Team) -->
-          <div class="ink-dock" style="padding:15px 18px;">
-            <div class="dock-head" style="padding:0 0 9px;margin-bottom:9px;">
+          <div class="ink-dock">
+            <div class="dock-head">
               <h2 class="dock-title">全国校园联赛积分榜</h2>
-              <span class="dock-sub">LIVE SQLITE STANDINGS</span>
+              <span class="dock-sub">LEAGUE STANDINGS</span>
             </div>
             <div class="dock-rows">
               ${standings
@@ -216,8 +282,8 @@ export function createLobbyView(root, ctx) {
                 <div class="dock-row standings-row ${s.ours ? 'inverted' : s.rank <= 2 ? 'is-red' : ''}">
                   <span class="rank-num">#${s.rank}</span>
                   <div>
-                    <strong class="display" style="font-size:16.5px;">${escapeHtml(s.ours ? clubName : s.nameCn)}</strong>
-                    <span class="num" style="font-size:11px;opacity:.72;margin-left:6px;">${s.ours ? `主帅 ${escapeHtml(coachName)}` : escapeHtml(s.nameEn)}</span>
+                    <strong class="display">${escapeHtml(s.ours ? clubName : s.nameCn)}</strong>
+                    <span class="num team-subtitle">${s.ours ? `主帅 ${escapeHtml(coachName)}` : escapeHtml(s.nameEn)}</span>
                   </div>
                   <span class="num" style="text-align:right;">${s.wins}W-${s.losses}L</span>
                   <span class="streak-badge">${escapeHtml(s.streak)}</span>
@@ -228,8 +294,8 @@ export function createLobbyView(root, ctx) {
           </div>
 
           <!-- Locker Room News Ticker -->
-          <div class="ink-dock" style="padding:15px 18px;">
-            <div class="dock-head" style="padding:0 0 9px;margin-bottom:9px;">
+          <div class="ink-dock">
+            <div class="dock-head">
               <h2 class="dock-title">更衣室与联盟快报</h2>
               <span class="dock-sub">LOCKER ROOM WIRE</span>
             </div>
@@ -258,6 +324,13 @@ export function createLobbyView(root, ctx) {
         </div>
       </div>
     `;
+
+    const reel = root.querySelector('.card-reel');
+    mountCardReel(reel, ctx).then((stop) => {
+      if (stop) stopReel = stop;
+    }).catch(() => {
+      reel.querySelector('.reel-track').textContent = '球员卡暂时无法加载';
+    });
 
     stopParallax = mountParallaxStage({
       wordmarkEl: root.querySelector('#lobby-layer-wordmark'),
@@ -315,10 +388,11 @@ export function createLobbyView(root, ctx) {
   }
 
   function unmount() {
-    if (stopParallax) {
-      stopParallax();
-      stopParallax = null;
-    }
+    stopParallax?.();
+    stopParallax = null;
+    stopReel?.();
+    stopReel = null;
+    root.replaceChildren();
   }
 
   return { mount, unmount, render, triggerCutin: triggerComicCutin };

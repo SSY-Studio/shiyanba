@@ -386,7 +386,7 @@ export function renderCardFrontHTML(rawPlayer, { includeSheen = false, teamTag }
               <span class="card-trait-pill" title="特性：${escapeHtml(p.trait)}">${p.trait === p.ultName ? (p.ultKind === 'guard' ? '防守绝技' : '进攻大招') : escapeHtml(p.trait)}</span>
               <span class="card-ult-pill">⚡ ${escapeHtml(p.ultName)}</span>
             </div>
-            <div class="card-bio-line">${escapeHtml(p.nameCn)} · ${escapeHtml(p.bio)}</div>
+            <div class="card-bio-line"><strong>${escapeHtml(p.nameCn)}</strong> · ${escapeHtml(p.bio)}</div>
           </div>
         </div>
         <div class="card-stat-strip">${statsHTML}</div>

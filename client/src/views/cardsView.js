@@ -27,50 +27,29 @@ function resolveUltimate(player) {
   return { ult, triggerMode, sideScope };
 }
 
-function ultimateBadges(player, inspect = false) {
+function ultimateBadges(player) {
   const { triggerMode, sideScope } = resolveUltimate(player);
-  const scope = sideScope === 'both' ? '攻防双端' : (inspect ? '仅' : '') + (sideScope === 'defense' ? '防守' : '进攻');
+  const scope = sideScope === 'both' ? '攻防双端' : sideScope === 'defense' ? '仅防守' : '仅进攻';
   return `<span class="cb-ult-badges"><b>${triggerMode === 'auto_only' ? '仅自动' : '手动+自动'}</b>
     <b class="cb-scope-${escapeHtml(sideScope)}">${scope}</b></span>`;
 }
 
-function ensureBadgeStyles() {
-  if (document.getElementById('cb-ult-mode-badges-style')) return;
-  const style = document.createElement('style');
-  style.id = 'cb-ult-mode-badges-style';
-  style.textContent = `
-    .cb-card-item { min-width: 0; text-align: center; }
-    .cb-card-item .card-shell { text-align: left; }
-    .cb-inspect-skill { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
-    .cb-ult-badges {
-      display: inline-flex; vertical-align: middle; gap: 2px; padding: 2px;
-      background: var(--ink); color: var(--paper); font: 400 13px/1.1 var(--font-display);
-    }
-    .cb-card-item > .cb-ult-badges {
-      margin-top: 9px; border: 2px solid var(--paper); box-shadow: 3px 3px 0 var(--ink);
-    }
-    .cb-ult-badges b { padding: 3px 6px; font-weight: 400; white-space: nowrap; }
-    .cb-scope-offense { background: var(--red); }
-    .cb-scope-defense { background: var(--blue); }
-    .cb-scope-both { background: var(--accent); color: var(--ink); }
-  `;
-  document.head.appendChild(style);
-}
-
-export function mountInspectModal(modalEl, ctx) {
-  ensureBadgeStyles();
-  const stageEl = modalEl.querySelector('#inspect-stage');
-  const innerEl = modalEl.querySelector('#inspect-inner');
-  const frontEl = modalEl.querySelector('#inspect-front');
-  const backEl = modalEl.querySelector('#inspect-back');
-  const metaTitle = modalEl.querySelector('#inspect-meta-title');
-  const metaBadges = modalEl.querySelector('#inspect-meta-badges');
-  const metaDesc = modalEl.querySelector('#inspect-meta-desc');
-  const metaTrait = modalEl.querySelector('#inspect-meta-trait');
-  const metaUlt = modalEl.querySelector('#inspect-meta-ult');
-  const modes = modalEl.querySelector('#inspect-modes');
-  const model = modalEl.querySelector('#inspect-model');
-  const trade = modalEl.querySelector('#inspect-trade-btn');
+function createInspector(host, ctx, { modal = false } = {}) {
+  host.replaceChildren(document.querySelector('#player-inspector').content.cloneNode(true));
+  const stageEl = host.querySelector('.card-3d-stage');
+  const innerEl = host.querySelector('.card-3d-inner');
+  const frontEl = host.querySelector('.card-3d-face.front');
+  const backEl = host.querySelector('.card-3d-face.back');
+  const metaTitle = host.querySelector('.inspect-meta-title');
+  const metaBadges = host.querySelector('.inspect-meta-badges');
+  const metaDesc = host.querySelector('.inspect-meta-desc');
+  const metaTrait = host.querySelector('.inspect-meta-trait');
+  const metaUlt = host.querySelector('.inspect-meta-ult');
+  const modes = host.querySelector('.inspect-modes');
+  const model = host.querySelector('.inspect-model');
+  const trade = host.querySelector('.inspect-trade-btn');
+  const closeButton = host.querySelector('.inspect-close-btn');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let activePlayer;
   let viewer;
   let generation = 0;
@@ -90,14 +69,20 @@ export function mountInspectModal(modalEl, ctx) {
   function close() {
     releaseModel();
     activePlayer = null;
-    modalEl.classList.remove('open');
+    if (modal) host.classList.remove('open');
+    frontEl.replaceChildren();
+    backEl.replaceChildren();
     stageEl.classList.remove('deal-in');
   }
 
   async function selectMode(mode) {
     releaseModel();
     resetTilt();
+    stageEl.classList.remove('deal-in');
     stageEl.hidden = mode === 'model';
+    stageEl.setAttribute('aria-pressed', String(mode === 'back'));
+    frontEl.setAttribute('aria-hidden', String(mode !== 'front'));
+    backEl.setAttribute('aria-hidden', String(mode !== 'back'));
     model.hidden = !stageEl.hidden;
     stageEl.classList.toggle('is-flipped', mode === 'back');
     for (const btn of modes.children) btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
@@ -124,28 +109,32 @@ export function mountInspectModal(modalEl, ctx) {
     backEl.innerHTML = renderCardBackHTML(p);
     metaTitle.textContent = `#${p.num} ${p.nameCn} (${p.pos})`;
     metaBadges.innerHTML = `
-      <span class="num" style="background:var(--accent);color:var(--ink);padding:3px 8px;border:2px solid var(--ink);font-size:13px;">OVR ${p.ovr}</span>
-      <span class="num" style="background:var(--ink-row);color:var(--paper);padding:3px 8px;border:2px solid var(--paper);font-size:13px;">POT ${p.potential}</span>
-      <span class="num" style="background:var(--ink-row);color:var(--ink-muted);padding:3px 8px;border:2px solid var(--ink-hover);font-size:13px;">${p.age} 岁 · ${formatSalary(p.salary)} / ${p.contractYears}Y</span>
+      <span class="num">OVR ${p.ovr}</span>
+      <span class="num">POT ${p.potential}</span>
+      <span class="num">${p.age} 岁 · ${formatSalary(p.salary)} / ${p.contractYears}Y</span>
     `;
     metaDesc.textContent = p.bio;
     metaUlt.innerHTML = `
-      <div class="cb-inspect-skill"><span class="display">⚡ ${escapeHtml(p.ultName)}</span>${ultimateBadges(p, true)}</div>
+      <div class="cb-inspect-skill"><span class="display">⚡ ${escapeHtml(p.ultName)}</span>${ultimateBadges(p)}</div>
       <div class="num">${escapeHtml(p.ultEn)}</div>
       <div class="inspect-trigger">判定条件：${escapeHtml(p.ultTrigger)}</div>
       ${escapeHtml(p.ultDesc)}
     `;
     metaTrait.innerHTML = `
-      <strong class="display" style="color:var(--accent);font-size:17px;">★ 被动特性 · ${escapeHtml(p.trait)}</strong>
-      <div style="margin-top:4px;font-size:13px;color:var(--ink-muted);">${escapeHtml(p.traitDesc)}</div>
+      <strong class="display">★ 被动特性 · ${escapeHtml(p.trait)}</strong>
+      <div>${escapeHtml(p.traitDesc)}</div>
     `;
-    modalEl.classList.add('open');
-    modalEl.scrollTop = 0;
-    requestAnimationFrame(() => stageEl.classList.add('deal-in'));
+    if (modal) host.classList.add('open');
+    host.scrollTop = 0;
+    stageEl.classList.add('deal-in');
   };
 
+  innerEl.addEventListener('animationend', (event) => {
+    if (event.target === innerEl) stageEl.classList.remove('deal-in');
+  });
+
   stageEl.addEventListener('pointermove', (e) => {
-    if (stageEl.classList.contains('is-flipped') || e.pointerType === 'touch') return;
+    if (reduced.matches || stageEl.classList.contains('is-flipped') || e.pointerType === 'touch') return;
     const r = stageEl.getBoundingClientRect();
     const nx = (e.clientX - r.left) / r.width - 0.5;
     const ny = (e.clientY - r.top) / r.height - 0.5;
@@ -155,6 +144,12 @@ export function mountInspectModal(modalEl, ctx) {
 
   stageEl.addEventListener('pointerleave', resetTilt);
   stageEl.onclick = () => selectMode(stageEl.classList.contains('is-flipped') ? 'front' : 'back');
+  stageEl.onkeydown = (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      stageEl.click();
+    }
+  };
   modes.onclick = (event) => {
     const mode = event.target.closest('button')?.dataset.mode;
     if (mode) selectMode(mode);
@@ -164,70 +159,124 @@ export function mountInspectModal(modalEl, ctx) {
     close();
     ctx.navigate('trade', target);
   };
-  modalEl.querySelector('#inspect-close-btn').onclick = close;
-  modalEl.onclick = (event) => { if (event.target === modalEl) close(); };
-  modalEl.querySelector('#inspect-cutin-btn').onclick = () => playUltimateCutinPreview(activePlayer);
+  if (modal) {
+    closeButton.onclick = close;
+    host.onclick = (event) => { if (event.target === host) close(); };
+  } else {
+    closeButton.hidden = true;
+  }
+  host.querySelector('.inspect-cutin-btn').onclick = () => playUltimateCutinPreview(activePlayer);
 
   return { open, close };
 }
 
+export function mountInspectModal(modalEl, ctx) {
+  return createInspector(modalEl, ctx, { modal: true });
+}
+
 export function createCardsView(root, ctx) {
-  ensureBadgeStyles();
   let filter;
   let groups;
-  function render() {
+  let selectedId;
+  let inspector;
+  let wall;
+  let detail;
+
+  function selectPlayer(player) {
+    selectedId = player.id;
+    const current = wall.querySelector('[aria-pressed="true"]');
+    current?.setAttribute('aria-pressed', 'false');
+    const card = wall.querySelector(`[data-player-id="${CSS.escape(selectedId)}"]`);
+    card.setAttribute('aria-pressed', 'true');
+    inspector.open(player);
+  }
+
+  function renderGroup() {
+    const list = groups[filter][1];
+    for (const tab of root.querySelectorAll('[data-card-filter]')) {
+      const active = filter === tab.dataset.cardFilter;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-pressed', String(active));
+    }
+    wall.innerHTML = list.map((p, index) => `
+      <button class="card-shell" data-index="${index}" data-player-id="${escapeHtml(p.id)}"
+        aria-pressed="false" aria-label="检视 ${escapeHtml(p.nameCn)}">${renderCardFrontHTML(p)}</button>`).join('');
+    wall.scrollTop = 0;
+    const player = list.find(p => p.id === selectedId) || list[0];
+    if (!player) {
+      inspector.close();
+      detail.hidden = true;
+      wall.innerHTML = '<p class="sticker-tag">当前分组暂无球员</p>';
+      return;
+    }
+    detail.hidden = false;
+    selectPlayer(player);
+    const selected = wall.querySelector('[aria-pressed="true"]');
+    if (selected.offsetTop + selected.offsetHeight > wall.clientHeight) {
+      wall.scrollTop = selected.offsetTop - 10;
+    }
+  }
+
+  function render({ players }, roster) {
+    const catalog = new Map(players.map((p) => [p.id, p]));
+    const own = ['starters', 'bench'].flatMap((key) => roster[key].map((player) =>
+      normalizePlayer({ ...catalog.get(player.id), ...player,
+        isStarter: key === 'starters', isUserOwned: true, team: roster.team })));
+    const rosterById = new Map(own.map((p) => [p.id, p]));
+    const all = players.map((p) => rosterById.get(p.id) || normalizePlayer(p));
+    groups = {
+      all: ['全部', all],
+      own: ['我的阵容', own],
+      class: ['2401班', all.filter((p) => p.cardGroup === '2401班')],
+      others: ['其他球星', all.filter((p) => p.cardGroup !== '2401班')],
+    };
+    inspector?.close();
     root.innerHTML = `
-      <div class="section-header-row cards-header">
-        <h1 class="extruded-wordmark section-heading">王牌卡库 // PLAYER CARDS</h1>
-        <div class="para-tabs">${Object.entries(groups).map(([key, [label, list]]) =>
-          `<button class="para-tab ${filter === key ? 'active' : ''}" data-card-filter="${key}"
-            aria-pressed="${filter === key}">${label} (${list.length})</button>`).join('')}</div>
-      </div>
-      <div id="cards-wall" class="cards-wall">${groups[filter][1].map((p, index) =>
-        `<div class="cb-card-item">
-          <div class="card-shell" data-index="${index}" data-player-id="${escapeHtml(p.id)}" role="button"
-            tabindex="0" aria-label="检视 ${escapeHtml(p.nameCn)}">${renderCardFrontHTML(p)}</div>
-          ${ultimateBadges(p)}
-        </div>`).join('')}</div>`;
+      <div class="cards-layout">
+        <aside class="cards-detail" aria-label="球员详情"></aside>
+        <section class="cards-picker" aria-label="选择球员">
+          <div class="cards-header para-tabs" role="group" aria-label="球员分组">
+            ${Object.entries(groups).map(([key, [label, list]]) => `
+              <button class="para-tab" data-card-filter="${key}">${label} <span class="num">${list.length}</span></button>`).join('')}
+          </div>
+          <div id="cards-wall" class="cards-wall"></div>
+        </section>
+      </div>`;
+    detail = root.querySelector('.cards-detail');
+    inspector = createInspector(detail, ctx);
+    wall = root.querySelector('.cards-wall');
+    renderGroup();
   }
 
   root.onclick = (event) => {
     const tab = event.target.closest('[data-card-filter]');
-    if (tab) {
+    if (tab && filter !== tab.dataset.cardFilter) {
       filter = tab.dataset.cardFilter;
-      render();
-      root.querySelector(`[data-card-filter="${filter}"]`).focus({ preventScroll: true });
+      renderGroup();
     }
-    const card = event.target.closest('.card-shell');
-    if (card) ctx.inspectPlayer(groups[filter][1][card.dataset.index]);
-  };
-  root.onkeydown = (event) => {
-    if (event.target.matches('.card-shell') && ['Enter', ' '].includes(event.key)) {
-      event.preventDefault();
-      event.target.click();
+    const card = event.target.closest('.cards-wall .card-shell');
+    if (!card) return;
+    if (selectedId !== card.dataset.playerId) selectPlayer(groups[filter][1][card.dataset.index]);
+    if (matchMedia('(max-width: 760px)').matches) {
+      detail.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
+      detail.scrollIntoView({ block: 'start' });
     }
   };
 
-  function mount() {
+  function mount(playerId) {
     filter = 'all';
-    return ctx.watch(['catalog', 'roster'], ({ players }, roster) => {
-      const catalog = new Map(players.map((p) => [p.id, p]));
-      const own = ['starters', 'bench'].flatMap((key) => roster[key].map((player) =>
-        normalizePlayer({ ...catalog.get(player.id), ...player,
-          isStarter: key === 'starters', isUserOwned: true, team: roster.team })));
-      const rosterById = new Map(own.map((p) => [p.id, p]));
-      const all = players.map((p) => rosterById.get(p.id) || normalizePlayer(p));
-      groups = {
-        all: ['全部 24 人图鉴', all],
-        own: ['我的生涯阵容', own],
-        class: ['2401班', all.filter((p) => p.cardGroup === '2401班')],
-        others: ['其他球星', all.filter((p) => p.cardGroup !== '2401班')],
-      };
-      render();
-    }).catch((err) => {
+    selectedId = playerId ?? selectedId;
+    return ctx.watch(['catalog', 'roster'], render).catch((err) => {
       root.innerHTML = `<div class="ink-dock comic-status-card">加载卡库失败 · ${escapeHtml(err.message)}</div>`;
     });
   }
 
-  return { mount };
+  function unmount() {
+    inspector?.close();
+    inspector = null;
+    root.replaceChildren();
+    wall = detail = null;
+  }
+
+  return { mount, unmount };
 }

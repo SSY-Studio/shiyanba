@@ -51,20 +51,20 @@
       position: relative;
       z-index: 1;
       display: grid;
-      grid-template-columns: minmax(0, 1fr) clamp(380px, 35vw, 474px);
+      grid-template-columns: minmax(0, 1fr) clamp(380px, 34vw, 660px);
       align-items: center;
       gap: 4%;
-      max-width: 1400px;
+      max-width: none;
       min-height: 100vh;
       min-height: 100svh;
       margin: auto;
-      padding: 36px clamp(32px, 5vw, 78px) 46px;
+      padding: 36px 6vw 46px;
     }
     .cover-stage {
       position: relative;
       isolation: isolate;
       container-type: size;
-      height: clamp(485px, min(80svh, 55vw), 740px);
+      height: clamp(485px, min(86svh, 57vw), 70vw);
       pointer-events: none;
     }
     .cover-stage > div { position: absolute; will-change: transform; }
@@ -99,7 +99,7 @@
     }
     .cover-issue {
       position: absolute;
-      right: 0;
+      right: 1%;
       top: -3%;
       transform: rotate(-2deg);
       background: var(--paper);
@@ -111,7 +111,7 @@
       padding: .42em;
     }
     .cover-issue b { display: block; margin-top: .2em; padding: .2em; background: var(--accent); font-size: 1.28em; }
-    #cover-layer-hero { z-index: 2; right: -5%; bottom: 1%; width: 61%; height: 78%; }
+    #cover-layer-hero { z-index: 2; right: -5%; bottom: 1%; width: 51%; height: 94%; }
     #cover-layer-prop { z-index: 3; left: 9%; bottom: 17%; width: min(25cqw, 25cqh); }
     .cover-stage img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(9px 12px 0 var(--ink)); }
     #cover-layer-hero img { object-position: center bottom; animation: heroSlam .55s var(--ease-slam) both; }
@@ -156,6 +156,14 @@
     .auth-dock .auth-error { background: var(--ink-row); color: var(--red-soft); border-left: 5px solid var(--red); padding: 9px 12px; }
     .auth-dock .btn-ink-outline { min-height: 42px; }
     .auth-dock .btn-racing { margin-top: 4px; min-height: 52px; }
+    @media (min-width: 1550px) {
+      .auth-dock { padding: 2vw; }
+      .auth-dock h2 { font-size: clamp(32px, 2.1vw, 46px); }
+      .auth-dock h2 span, .auth-dock label { font-size: clamp(18px, 1.1vw, 24px); }
+      .auth-dock .para-tab, .auth-dock input { font-size: clamp(18px, 1.1vw, 23px); min-height: 2.8vw; }
+      .auth-dock form { gap: 1vw; }
+      .auth-dock .btn-racing { font-size: clamp(24px, 1.45vw, 32px); }
+    }
     @media (max-width: 960px) {
       .auth-cover { grid-template-columns: minmax(0, 1fr); align-content: center; gap: 24px; max-width: 612px; padding: 22px 26px 36px; }
       .cover-stage { height: min(50vw, 304px); }
@@ -183,7 +191,7 @@
       .auth-dock input::placeholder { font-size: clamp(12px, 3.45vw, 14px); }
     }
   </style>
-  <link rel="preload" as="image" href="/assets/coach-hero.webp" fetchpriority="high" />
+  <link rel="preload" as="image" href="/assets/coach-full.webp" fetchpriority="high" />
   <!-- Typography: Smiley Sans (Display) + Barlow Condensed (Tabular Nums) + ZCOOL QingKe HuangYou + Noto Sans SC -->
   <link rel="preload" href="https://cdn.jsdelivr.net/npm/font-smiley-sans@1.0.0/SmileySans-Oblique.otf.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -249,38 +257,39 @@
   </main>
 
   <!-- Global Modal 1: 3D Card Inspect & Flip (Z-Parallax + Foil Sheen + 5-Axis Radar) -->
-  <div id="inspect-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="3D 球星卡牌检视">
+  <div id="inspect-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="3D 球星卡牌检视"></div>
+  <template id="player-inspector">
     <div class="inspect-modal-layout">
-      <div id="inspect-model" hidden></div>
-      <div id="inspect-stage" class="card-3d-stage">
-        <div id="inspect-inner" class="card-3d-inner">
-          <div id="inspect-front" class="card-3d-face front"></div>
-          <div id="inspect-back" class="card-3d-face back"></div>
+      <div class="inspect-art">
+        <div class="inspect-model" hidden></div>
+        <div class="card-3d-stage" role="button" tabindex="0" aria-label="翻转球员卡">
+          <div class="card-3d-inner">
+            <div class="card-3d-face front"></div>
+            <div class="card-3d-face back"></div>
+          </div>
         </div>
-      </div>
-
-      <div class="ink-dock inspect-side-panel" style="padding:20px;">
-        <div class="dock-head" style="padding:0 0 10px;margin-bottom:12px;">
-          <h2 id="inspect-meta-title" class="dock-title">球员详情</h2>
-          <button id="inspect-close-btn" class="btn-paper" style="padding:5px 11px;font-size:14px;">✕ 关闭</button>
-        </div>
-        <div id="inspect-meta-badges" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"></div>
-        <div id="inspect-modes" role="group" aria-label="检视方式">
+        <div class="inspect-modes" role="group" aria-label="检视方式">
           <button data-mode="front">正面卡面</button>
           <button data-mode="back">球探雷达</button>
-          <button data-mode="model" title="3D 实景模型">3D 模型</button>
+          <button data-mode="model" title="拖动旋转模型">3D 模型</button>
         </div>
-        <p id="inspect-meta-desc" style="margin:0 0 14px;font-size:14px;color:var(--paper);"></p>
-        <div id="inspect-meta-ult"></div>
-        <div id="inspect-meta-trait" style="background:var(--ink-card);border-left:5px solid var(--accent);padding:10px 12px;margin-bottom:16px;"></div>
-        <div style="display:flex;flex-direction:column;gap:10px;">
-          <button id="inspect-trade-btn" class="btn-racing" hidden>前往交易市场挖角 →</button>
-          <button id="inspect-cutin-btn" class="btn-ink-outline" style="width:100%;">▶ 预览招牌大招</button>
+      </div>
+      <div class="ink-dock inspect-side-panel">
+        <div class="dock-head">
+          <h2 class="inspect-meta-title dock-title" aria-live="polite"></h2>
+          <button class="inspect-close-btn btn-paper">✕ 关闭</button>
         </div>
-        <div style="margin-top:12px;font-size:12px;color:var(--ink-muted);">轻点卡面翻看球探雷达，切到 3D 模型可拖动旋转。</div>
+        <div class="inspect-meta-badges"></div>
+        <p class="inspect-meta-desc"></p>
+        <div class="inspect-meta-ult"></div>
+        <div class="inspect-meta-trait"></div>
+        <div class="inspect-actions">
+          <button class="inspect-trade-btn btn-racing" hidden>前往交易市场挖角 →</button>
+          <button class="inspect-cutin-btn btn-ink-outline">▶ 预览招牌大招</button>
+        </div>
       </div>
     </div>
-  </div>
+  </template>
 
   <!-- Global Modal 2: Clutch Timeout Dare Challenge (Tilted Red Halftone + Burning Fuse) -->
   <div id="dare-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="决胜暂停豪赌指令">

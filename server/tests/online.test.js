@@ -168,7 +168,7 @@ test('SQLite schema, low-memory settings, idempotent admin seed and session expi
   assert.equal((await header.json()).user.id, seed.id);
   assert.equal((await online('/me?token=' + admin.token)).user.id, seed.id);
   assert.equal(authenticate(db, { url: '/ws/online?token=' + admin.token }, hub).id, seed.id);
-  const second = await online('/login', null, { coachName: '福黑会主帅', password: adminCredentials.password });
+  const second = await online('/login', null, adminCredentials);
   assert.deepEqual(second.user, admin.user);
   now += 30 * 86400000;
   await online('/me', admin.token, undefined, 401);
@@ -179,7 +179,7 @@ test('SQLite schema, low-memory settings, idempotent admin seed and session expi
   await online('/me', fresh.token, undefined, 401);
 });
 
-test('login rejects ambiguous coaches and gives exact club names priority over coach names', async t => {
+test('login accepts only a club name, even when a coach has a unique or matching name', async t => {
   const { online, db } = await fixture(t);
   const admin = login(db, adminCredentials);
   const { generated } = generateInviteCodes(db, admin.user);
@@ -187,19 +187,21 @@ test('login rejects ambiguous coaches and gives exact club names priority over c
   const first = { clubName: names[0], password };
   const second = { clubName: names[1], password: '另一密码' };
   const a = await online('/register', null, { ...first, coachName, inviteCode: generated[0] });
-  const unique = await online('/login', null, { identifier: '  ' + coachName + '  ', password });
-  assert.equal(unique.user.id, a.user.id);
-  await online('/login', null, { coachName, password: second.password }, 401);
+  for (const payload of [{ clubName: coachName }, { coachName }, { identifier: coachName },
+    { coachName: first.clubName }, { identifier: first.clubName }]) {
+    const res = await online('/login', null, { ...payload, password }, 401);
+    assert.equal(res.error, '球队名或密码错误');
+  }
   const b = await online('/register', null, { ...second, coachName, inviteCode: generated[1] });
-  const ambiguous = await online('/login', null, { coachName, password }, 409);
-  assert.equal(ambiguous.error, '存在同名教练，请使用球队名登录');
-  assert.equal((await online('/login', null, first)).user.id, a.user.id);
+  await online('/login', null, { clubName: coachName, password }, 401);
+  const trimmed = await online('/login', null, { clubName: '  ' + first.clubName + '  ', password });
+  assert.equal(trimmed.user.id, a.user.id);
   assert.equal((await online('/login', null, second)).user.id, b.user.id);
 
   await online('/club/preset', b.token, { coachName: first.clubName });
   await online('/login', null, { clubName: first.clubName, password: second.password }, 401);
   assert.equal((await online('/login', null, first)).user.id, a.user.id);
-  assert.equal((await online('/login', null, { clubName: coachName, password })).user.id, a.user.id);
+  await online('/login', null, { clubName: coachName, password }, 401);
 });
 
 test('registration and preset changes validate trimmed coach names by Unicode code point', async t => {
@@ -225,7 +227,8 @@ test('registration and preset changes validate trimmed coach names by Unicode co
   assert.deepEqual(user.wishIds, wishIds);
   assert.deepEqual(user.tactics, tactics);
   await online('/login', null, { coachName: longest, password }, 401);
-  assert.equal((await online('/login', null, { coachName: '林帅', password })).user.id, a.user.id);
+  await online('/login', null, { clubName: '林帅', password }, 401);
+  assert.equal((await online('/login', null, { clubName: data.clubName, password })).user.coachName, '林帅');
 });
 
 test('admin-only batches, one-time registration, auth boundaries and validated presets', async t => {
