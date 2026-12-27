@@ -6,20 +6,191 @@
   <title>COURT BOSS // 燃篮主帅 — LNSY 3D 校园篮球教练模式</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23ef4a2a' stroke='%230d1430' stroke-width='6'/%3E%3Cpath d='M4 32h56M32 4v56M14 12c10 12 10 28 0 40M50 12c-10 12-10 28 0 40' fill='none' stroke='%230d1430' stroke-width='4.5'/%3E%3C/svg%3E" />
 
-  <script>
-    if (!location.hash || location.hash === '#lobby') {
-      const hero = new Image();
-      hero.fetchPriority = 'high';
-      hero.src = '/assets/coach-hero.webp';
+  <style>
+    body.is-auth-gated #app-topbar, body.is-auth-gated #app-shell { display: none !important; }
+    .topbar-user-group[hidden], .topbar-user-group [hidden], .auth-cover[hidden] { display: none !important; }
+    .topbar .topbar-meta, .topbar-user-group { min-width: 0; flex-shrink: 1; }
+    .topbar-user-group { display: flex; align-items: center; gap: 8px; }
+    .topbar .quick-live-cta, .topbar .season-chip, .topbar-logout-btn { flex: none; }
+    .topbar-club-pill, .topbar-logout-btn {
+      min-width: 0;
+      padding: 6px 10px;
+      background: var(--ink-row);
+      color: var(--paper);
+      border: 2px solid currentColor;
+      box-shadow: 3px 3px 0 var(--ink-deep);
+      transform: skew(-8deg);
+      font: 400 16px/1.2 var(--font-display);
+      transition: background-color .14s, transform .1s;
     }
-  </script>
+    .topbar-club-pill { color: var(--accent); }
+    .topbar-user-group button > span { display: flex; align-items: center; gap: 5px; transform: skew(8deg); }
+    .topbar-club-pill .pill-name { max-width: 15em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .topbar-club-pill b { font: 700 1em/1.2 var(--font-num); font-variant-numeric: tabular-nums; }
+    .topbar-club-pill:hover { background: var(--accent); color: var(--ink); }
+    .topbar-logout-btn:hover { background: var(--red); }
+    .topbar-user-group button:active { transform: skew(-8deg) translate(3px, 3px); box-shadow: none; }
+    @media (max-width: 1640px) { .topbar .nav-en { display: none; } }
+    @media (max-width: 1390px) { .topbar .season-chip { display: none; } }
+    @media (min-width: 761px) and (max-width: 1240px), (max-width: 580px) {
+      .topbar .brand-title { display: none; }
+    }
+    @media (max-width: 760px) {
+      .topbar-user-group button { min-height: 40px; font-size: 14px; padding: 4px 7px; }
+      .topbar .quick-live-cta { min-height: 40px; font-size: 14px; padding-inline: 8px; }
+    }
+    @media (max-width: 430px) { .topbar #topbar-live-cta { display: none; } }
+
+    #view-lobby :is(.hero-wordmark-cn, .team-pill.home, .standings-row.inverted > div) {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    /* The existing sunburst stays on layer 0. Only the cutouts move. */
+    .auth-cover {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) clamp(380px, 35vw, 474px);
+      align-items: center;
+      gap: 4%;
+      max-width: 1400px;
+      min-height: 100vh;
+      min-height: 100svh;
+      margin: auto;
+      padding: 36px clamp(32px, 5vw, 78px) 46px;
+    }
+    .cover-stage {
+      position: relative;
+      isolation: isolate;
+      container-type: size;
+      height: clamp(485px, min(80svh, 55vw), 740px);
+      pointer-events: none;
+    }
+    .cover-stage > div { position: absolute; will-change: transform; }
+    #cover-layer-wordmark { inset: 3% 0 auto; z-index: 1; }
+    .cover-stage h1 {
+      width: fit-content;
+      margin: 0;
+      font-size: min(20cqw, 21cqh);
+      line-height: 1;
+      letter-spacing: -.025em;
+      white-space: nowrap;
+      -webkit-text-stroke: .06em var(--ink);
+      paint-order: stroke fill;
+    }
+    .cover-stage h1 span {
+      display: block;
+      margin: .15em 0 .25em .08em;
+      font: 700 .43em/1 var(--font-num);
+      letter-spacing: .035em;
+      color: var(--accent);
+      -webkit-text-stroke: .12em var(--ink);
+    }
+    .cover-banner {
+      display: inline-block;
+      transform: rotate(-3deg);
+      font: 400 min(3cqw, 3.4cqh)/1.2 var(--font-display);
+      background: var(--ink);
+      color: var(--accent);
+      border: 3px solid var(--paper);
+      padding: .3em .65em;
+      box-shadow: 4px 5px 0 var(--ink);
+    }
+    .cover-issue {
+      position: absolute;
+      right: 0;
+      top: -3%;
+      transform: rotate(-2deg);
+      background: var(--paper);
+      color: var(--ink);
+      border: 4px solid var(--ink);
+      box-shadow: 5px 6px 0 var(--ink);
+      font: 700 2.45cqw/1 var(--font-num);
+      text-align: center;
+      padding: .42em;
+    }
+    .cover-issue b { display: block; margin-top: .2em; padding: .2em; background: var(--accent); font-size: 1.28em; }
+    #cover-layer-hero { z-index: 2; right: -5%; bottom: 1%; width: 61%; height: 78%; }
+    #cover-layer-prop { z-index: 3; left: 9%; bottom: 17%; width: min(25cqw, 25cqh); }
+    .cover-stage img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(9px 12px 0 var(--ink)); }
+    #cover-layer-hero img { object-position: center bottom; animation: heroSlam .55s var(--ease-slam) both; }
+    .cover-stage .sticker-tag {
+      position: absolute;
+      z-index: 4;
+      bottom: 4%;
+      left: 8%;
+      padding: .45em .8em;
+      font-size: clamp(17px, 3.8cqw, 26px);
+    }
+
+    .auth-dock { z-index: 4; transform: rotate(0); padding: clamp(20px, 2.4vw, 34px); }
+    .auth-dock h2 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 0 0 20px;
+      font: 400 32px/1 var(--font-display);
+    }
+    .auth-dock h2 span { color: var(--accent); font: 700 17px/1 var(--font-num); letter-spacing: .08em; }
+    .auth-dock .para-tab { flex: 1; min-height: 46px; padding: 10px; font-size: 20px; }
+    .auth-dock .para-tab:focus-visible { text-decoration: underline; text-underline-offset: 4px; }
+    .auth-dock form { display: grid; gap: 15px; margin-top: 21px; }
+    .auth-dock label { display: grid; gap: 6px; min-width: 0; font: 400 18px/1.2 var(--font-display); }
+    .auth-dock input {
+      width: 100%;
+      min-width: 0;
+      height: 48px;
+      padding: 0 12px;
+      color: var(--ink);
+      background: var(--paper-bright);
+      border: 3px solid var(--ink);
+      border-radius: 6px;
+      box-shadow: 3px 3px 0 var(--ink-hover);
+      font: 500 16px/1.3 var(--font-body);
+    }
+    .auth-dock input:focus { outline: 3px solid var(--accent); outline-offset: 1px; }
+    .auth-dock [name="inviteCode"] { text-transform: uppercase; font: 700 22px var(--font-num); letter-spacing: .09em; }
+    .auth-dock input::placeholder { color: var(--ink-hover); font: 400 14px var(--font-body); letter-spacing: 0; }
+    .auth-dock p { margin: 0; font-size: 14px; color: var(--ink-muted); }
+    .auth-dock .auth-error { background: var(--ink-row); color: var(--red-soft); border-left: 5px solid var(--red); padding: 9px 12px; }
+    .auth-dock .btn-ink-outline { min-height: 42px; }
+    .auth-dock .btn-racing { margin-top: 4px; min-height: 52px; }
+    @media (max-width: 960px) {
+      .auth-cover { grid-template-columns: minmax(0, 1fr); align-content: center; gap: 24px; max-width: 612px; padding: 22px 26px 36px; }
+      .cover-stage { height: min(50vw, 304px); }
+      .cover-stage h1 { font-size: 13.5cqw; }
+      .cover-banner { font-size: 3cqw; border-width: 2px; }
+      .cover-issue { right: 34%; top: 65%; font-size: 2.35cqw; border-width: 2px; }
+      #cover-layer-hero { right: -2%; height: 100%; width: 40%; }
+      #cover-layer-prop { width: 14%; bottom: 17%; left: 12%; }
+      .cover-stage .sticker-tag { left: 1%; bottom: 2%; font-size: 3cqw; }
+    }
+    @media (max-width: 760px), (max-height: 740px) {
+      .auth-dock { padding: 18px; }
+      .auth-dock h2 { font-size: 26px; margin-bottom: 14px; }
+      .auth-dock .para-tab { font-size: 17px; min-height: 42px; }
+      .auth-dock form { gap: 11px; margin-top: 15px; }
+      .auth-dock label { font-size: 16px; gap: 4px; }
+      .auth-dock input { height: 44px; padding-inline: 9px; }
+      .auth-dock .btn-racing { font-size: 20px; padding-right: 10px; }
+    }
+    @media (max-width: 760px) {
+      .auth-cover { padding-inline: 18px; }
+      .cover-stage h1 { text-shadow: 2px 3px 0 var(--ink), 3px 5px 0 var(--ink); }
+      .cover-stage .sticker-tag { font-size: clamp(12px, 3.4cqw, 17px); border-width: 3px; }
+      .cover-stage img { filter: drop-shadow(5px 6px 0 var(--ink)); }
+      .auth-dock input::placeholder { font-size: clamp(12px, 3.45vw, 14px); }
+    }
+  </style>
+  <link rel="preload" as="image" href="/assets/coach-hero.webp" fetchpriority="high" />
   <!-- Typography: Smiley Sans (Display) + Barlow Condensed (Tabular Nums) + ZCOOL QingKe HuangYou + Noto Sans SC -->
   <link rel="preload" href="https://cdn.jsdelivr.net/npm/font-smiley-sans@1.0.0/SmileySans-Oblique.otf.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Noto+Sans+SC:wght@400;500;700&family=ZCOOL+QingKe+HuangYou&display=swap" rel="stylesheet" />
 </head>
-<body data-theme="crimson">
+<body class="is-auth-gated" data-theme="crimson">
 
   <!-- Layer 0: Four-Layer Risograph Halftone Sunburst Backdrop -->
   <div class="poster-backdrop" aria-hidden="true">
@@ -27,6 +198,8 @@
     <div class="poster-halftone"></div>
     <div class="poster-horizon"></div>
   </div>
+
+  <section id="auth-cover" class="auth-cover" hidden aria-label="燃篮主帅登录与邀请码注册"></section>
 
   <!-- Signature 62px Midnight Ink Top Bar (Adapts to 58px Bottom Bar <= 760px) -->
   <header class="topbar" id="app-topbar">
@@ -40,7 +213,7 @@
 
     <nav class="topnav" aria-label="主教练模式导航">
       <button class="nav-btn active" data-view="lobby">主帅大厅<span class="nav-en">LOBBY</span></button>
-      <button class="nav-btn" data-view="classic">经典对战<span class="nav-en">CLASSIC</span></button>
+      <button class="nav-btn" data-view="classic">联机对战<span class="nav-en">ONLINE</span></button>
       <button class="nav-btn" data-view="tactics">战术布阵<span class="nav-en">TACTICS</span></button>
       <button class="nav-btn" data-view="cards">王牌卡库<span class="nav-en">CARDS</span></button>
       <button class="nav-btn" data-view="trade">交易市场<span class="nav-en">TRADE</span></button>
@@ -53,6 +226,10 @@
         <span id="topbar-day-label">S4 · DAY 1</span>
         <b id="topbar-record-label">--W - --L</b>
       </div>
+      <div id="topbar-user-group" class="topbar-user-group" hidden>
+        <button id="topbar-club-pill" class="topbar-club-pill" type="button" hidden title="前往联机对战大厅"></button>
+        <button id="topbar-logout-btn" type="button" class="topbar-logout-btn" hidden title="退出登录" aria-label="退出登录"><span>退出</span></button>
+      </div>
       <button id="topbar-live-cta" class="quick-live-cta" title="进入赛前对决与 3D 校园实战">
         <span>🏀 开赛 / LIVE</span>
       </button>
@@ -60,7 +237,7 @@
   </header>
 
   <main class="app-shell" id="app-shell">
-    <section id="view-lobby" class="view-panel active" data-view="lobby"></section>
+    <section id="view-lobby" class="view-panel" data-view="lobby"></section>
     <section id="view-classic" class="view-panel view-panel--wide" data-view="classic"></section>
     <section id="view-prematch" class="view-panel view-panel--wide" data-view="prematch"></section>
     <section id="view-live" class="view-panel view-panel--live" data-view="live"></section>

@@ -131,7 +131,7 @@ export function planMovement(g) {
       schedulePass(p,reverse,Math.floor(p.releaseAt*0.33));
     }
     schedulePass(p,p.handler,Math.floor(p.releaseAt*0.48));
-    schedulePass(p,p.shooter.slot,p.releaseAt-8);
+    schedulePass(p,p.shooter.slot,Math.max(0,p.releaseAt-8));
   }
   p.passer=attack[p.carrier];
   p.inbound=p.inbound && p.releaseAt>=10;

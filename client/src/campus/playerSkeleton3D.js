@@ -39,7 +39,8 @@ const aliases = {
 };
 const temp = new T.Vector3(),
   stamp = new T.Object3D(),
-  gold = new T.Color(0xffd34d);
+  gold = new T.Color(0xffd34d),
+  _atlasColor = new T.Color();
 
 export function sticker(color, width) {
   const mat = new T.MeshBasicMaterial({ color, side: T.BackSide });
@@ -76,8 +77,10 @@ export function createPlayerAtlas(teamHex, jerseyNum, isHome, skinHex, hairHex, 
     map = new T.CanvasTexture(c);
     map.colorSpace = T.SRGBColorSpace;
   }
+  map.generateMipmaps = false;
+  map.minFilter = map.magFilter = T.LinearFilter;
   const ctx = map.image.getContext('2d'),
-    css = (c) => new T.Color(c).getStyle();
+    css = (c) => _atlasColor.set(c ?? 0xffffff).getStyle();
   const team = css(teamHex),
     trim = css(trimHex);
   ctx.fillStyle = team;
@@ -402,8 +405,10 @@ export function registerHeadMorphFactory(kind, factory) {
   morphFactories.set(kind, factory);
 }
 
+let camelGeometry, camelRefs = 0;
 function fallbackCamel() {
-  const group = new T.Group(), g = new T.SphereGeometry(1, 12, 8);
+  const group = new T.Group(), g = camelGeometry ??= new T.SphereGeometry(1, 12, 8);
+  camelRefs++;
   const mat = new T.MeshBasicMaterial({ color: 0xe5b35c });
   const head = new T.Mesh(g, mat), nose = new T.Mesh(g, mat);
   head.scale.set(0.15, 0.16, 0.15);
@@ -413,7 +418,14 @@ function fallbackCamel() {
   return {
     group,
     setSilhouette(on) { mat.color.set(on ? ink : 0xe5b35c); },
-    dispose() { group.removeFromParent(); g.dispose(); mat.dispose(); },
+    dispose() {
+      group.removeFromParent();
+      mat.dispose();
+      if (--camelRefs === 0) {
+        g.dispose();
+        camelGeometry = null;
+      }
+    },
   };
 }
 
@@ -599,6 +611,31 @@ function spin(bone, axis, angle) {
   bone.updateMatrixWorld(true);
 }
 
+// Resize once, before the original texture has ever been uploaded to WebGL.
+function compactCanvasTexture(tex, maxW, maxH, { flipY = tex.flipY, wrapS = tex.wrapS } = {}) {
+  const oldCanvas = tex.image;
+  const scale = min(1, maxW / oldCanvas.width, maxH / oldCanvas.height);
+  let map = tex;
+  if (scale < 1) {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(oldCanvas.width * scale);
+    canvas.height = Math.round(oldCanvas.height * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(oldCanvas, 0, 0, canvas.width, canvas.height);
+    map = new T.CanvasTexture(canvas);
+    tex.dispose();
+    oldCanvas.width = oldCanvas.height = 0;
+  }
+  map.colorSpace = T.SRGBColorSpace;
+  map.flipY = flipY;
+  map.wrapS = wrapS;
+  map.generateMipmaps = false;
+  map.minFilter = map.magFilter = T.LinearFilter;
+  return map;
+}
+
 // Static bind geometry and maps may be shared. Skeletons and cel uniforms belong to one rig.
 class OutfitCache {
   entries = new Map();
@@ -606,16 +643,19 @@ class OutfitCache {
   acquire(key, f, lettering) {
     let item = this.entries.get(key);
     if (!item) {
+      const kit = compactCanvasTexture(paintKitAtlas(f, lettering, assets.foldCanvas), 512, 512, { flipY: false });
+      kit.anisotropy = 2;
+      const hair = compactCanvasTexture(buildHairTexture(f, f.id), 256, 64, { wrapS: T.RepeatWrapping });
       item = {
         refs: 0, parts: buildPlayerParts(assets.base, f),
-        maps: { kit: paintKitAtlas(f, lettering, assets.foldCanvas),
-          face: paintFaceTexture(f), hair: buildHairTexture(f, f.id) },
+        // The face has its own hand-painted mip chain with scale-specific ink widths.
+        maps: { kit, face: paintFaceTexture(f), hair },
       };
     }
     this.entries.delete(key);
     this.entries.set(key, item);
     item.refs++;
-    this.trim(20);
+    this.trim(12);
     return item;
   }
 
@@ -747,20 +787,37 @@ export class PlayerSkeleton3D {
     this.prevSample = null;
   }
 
-  setIdentity(p) {
-    const f = getPlayerVisualProfile(p),
-      id = idOf(p) ?? f.id;
-    const teamColor = f.kit?.primary ?? p.teamColor ?? f.teamColor,
+  setIdentity(p, teamColorOverride, secondaryColorOverride) {
+    // Academy faces can require hashing the id. Reuse the lookup until its
+    // inputs change, even when the server sends a fresh object every tick.
+    const sourceId = idOf(p);
+    const f = sourceId != null && sourceId === this.playerId && p.id === this._sourceId &&
+      p.visualProfileId === this._visualProfileId ? this.profile : getPlayerVisualProfile(p);
+    const id = sourceId ?? f.id;
+    this._sourceId = p.id;
+    this._visualProfileId = p.visualProfileId;
+    const teamColor = f.kit?.primary ?? teamColorOverride ?? p.teamColor ?? f.teamColor,
       jerseyNum = f.kit ? f.jerseyNum : p.jerseyNum ?? p.jersey ?? p.num ?? p.number ?? f.jerseyNum;
-    const name = p.nameCn || p.name || p.playerName || (f.id === id ? f.name : p.nameEn || String(jerseyNum));
     const pos = p.pos || p.position || f.pos;
     const heightCm = f.kit ? f.heightCm : p.heightCm || p.h || 190;
     const scale = tallScale(heightCm, pos);
     this.root.scale.setScalar(this.fallback ? heightCm / 190 : scale);
     this.pos = pos;
     this.hv = sat(((p.weightKg || f.weightKg) - 79) / 40);
-    const wordmark = f.kit ? f.wordmark : p.wordmark || p.teamNameEn || p.teamId?.split('_').pop().toUpperCase() || f.wordmark;
-    const trim = f.kit?.secondary || p.secondaryColor || f.trim;
+    // Check the raw lettering fields before formatting names or building a cache key.
+    const label = p.nameCn || p.name || p.playerName || (f.id === id ? f.name : p.nameEn);
+    const mark = f.kit ? f.wordmark : p.wordmark || p.teamNameEn;
+    const teamId = !f.kit && !mark ? p.teamId : null;
+    const trim = f.kit?.secondary || secondaryColorOverride || p.secondaryColor || f.trim;
+    if (this.playerId === id && this.profile === f && this.teamColor === teamColor &&
+        this.jerseyNum === jerseyNum && this._label === label && this._mark === mark &&
+        this._teamId === teamId && this._trim === trim) return;
+    this._label = label;
+    this._mark = mark;
+    this._teamId = teamId;
+    this._trim = trim;
+    const name = label || String(jerseyNum);
+    const wordmark = mark || teamId?.slice(teamId.lastIndexOf('_') + 1).toUpperCase() || f.wordmark;
     const key = [id, f.visualProfileId, teamColor, jerseyNum, name, wordmark, trim].join('|');
     if (key === this.identity) return;
     this.identity = key;
@@ -826,6 +883,13 @@ export class PlayerSkeleton3D {
     if (morph) morph.group.scale.setScalar(scale);
   }
 
+  disposeMorphs() {
+    if (!this.morphs.size) return;
+    this.setHeadMorph(null);
+    for (const morph of this.morphs.values()) morph.dispose();
+    this.morphs.clear();
+  }
+
   setSilhouette(on, rimHex = 0xfbf0d9) {
     this.silhouette = !!on;
     this.silColor = rimHex;
@@ -848,10 +912,10 @@ export class PlayerSkeleton3D {
     }
   }
 
-  sync(p, ball, first, speed = 1) {
+  sync(p, ball, first, speed = 1, teamColor, secondaryColor) {
     const changed = this.playerId !== idOf(p);
     if (changed) this.reset();
-    this.setIdentity(p);
+    this.setIdentity(p, teamColor, secondaryColor);
     const x = p.simX ?? p.x ?? this.x,
       z = p.simZ ?? p.z ?? this.z;
     const jump =
@@ -871,7 +935,9 @@ export class PlayerSkeleton3D {
     this.vx = p.vx || 0;
     this.vz = p.vz || 0;
     this.height = p.y || 0;
-    this.hasBall = ball?.carrierId != null ? String(this.playerId) === String(ball.carrierId) : !!p.hasBall;
+    const carrier = ball?.carrierId;
+    this.hasBall = carrier == null ? !!p.hasBall : this.playerId === carrier ||
+      (typeof this.playerId !== typeof carrier && String(this.playerId) === String(carrier));
     this.baseHand = p.ballHand === 'L' ? 'L' : 'R';
     this.awakened = !!p.awakened || p.hot > 0;
     const action = aliases[p.action] || p.action || (this.hasBall ? 'dribble_drive' : 'idle_ready');
@@ -1822,8 +1888,7 @@ export class PlayerSkeleton3D {
 
   dispose() {
     this.root.removeFromParent();
-    for (const morph of this.morphs.values()) morph.dispose();
-    this.morphs.clear();
+    this.disposeMorphs();
     this.headMorphMount.removeFromParent();
     this.mixer?.stopAllAction();
     this.mixer?.uncacheRoot(this.model);
@@ -1878,20 +1943,23 @@ export class PlayerRigManager {
   sync(s, b, first) {
     const list = s.players,
       flat = Array.isArray(list),
-      home = flat ? list : list.home || [];
-    const away = flat ? null : list.away || [];
+      home = flat ? list : list.home,
+      away = flat ? null : list.away,
+      homeCount = home?.length || 0,
+      count = homeCount + (away?.length || 0);
     let h = 0,
       a = 5,
       carrier = null;
-    for (let i = 0; i < home.length + (away?.length || 0); i++) {
-      const r = i < home.length ? home[i] : away[i - home.length];
-      const visitor = flat ? (r.side || r.teamSide || (h >= 5 ? 'away' : 'home')) === 'away' : i >= home.length;
+    for (let i = 0; i < count; i++) {
+      const r = i < homeCount ? home[i] : away[i - homeCount];
+      const visitor = flat ? (r.side || r.teamSide || (h >= 5 ? 'away' : 'home')) === 'away' : i >= homeCount;
       const p = this.players[visitor ? a++ : h++];
       if (!p) continue;
       const team = visitor ? s.awayColor || s.awayTeam?.color : s.homeColor || s.homeTeam?.color;
       const info = visitor ? s.awayTeam : s.homeTeam;
-      p.sync({ ...r, teamColor: info?.primaryColor || team || r.teamColor,
-        secondaryColor: info?.secondaryColor || r.secondaryColor }, b, first, s.speed);
+      const teamColor = info?.primaryColor || team || r.teamColor;
+      const secondaryColor = info?.secondaryColor || r.secondaryColor;
+      p.sync(r, b, first, s.speed, teamColor, secondaryColor);
       if (p.hasBall) carrier = p;
     }
     return carrier;
@@ -1936,6 +2004,11 @@ export class PlayerRigManager {
     shadowAlpha.needsUpdate = this.highlights.instanceMatrix.needsUpdate = true;
     if (rings.instanceColor) rings.instanceColor.needsUpdate = true;
     rings.instanceMatrix.needsUpdate = shadows.instanceMatrix.needsUpdate = true;
+  }
+
+  releaseDynamicAssets() {
+    for (const p of this.players) p.disposeMorphs();
+    this.cache.trim(10);
   }
 
   dispose() {

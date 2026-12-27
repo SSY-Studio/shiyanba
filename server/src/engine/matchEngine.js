@@ -1,6 +1,6 @@
 import { randomUUID, randomInt } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { canonicalPlayerId, COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, MATCH_RULES as rules, ULTIMATE_RULES }
+import { canonicalPlayerId, COURT_SIM, LNSY_VENUES, OFFENSIVE_PLAYS, DEFENSIVE_SCHEMES, INTENSITY_LEVELS, MATCH_RULES as rules, getUltimateForPlayer }
   from '../../../shared/basketball-constants.js';
 import { WS_SERVER_EVENTS as events, WS_CLIENT_COMMANDS as commands } from '../../../shared/protocol.js';
 import { team, roster, teamInfo, tactics, meta, fail, decode } from '../db/store.js';
@@ -10,7 +10,7 @@ import { coord, shotLocation, planMovement, animateCourt, updateBall, playContex
   layoutFreeThrow, FT_PREP_TICKS, FT_FLIGHT_TICKS, FT_RESULT_TICKS, FT_REBOUND_TICKS } from './court.js';
 import { TICK_HZ, TICK_INTERVAL_MS, initPlayerBody, emitContact, clearKnockdown, triggerKnockdown } from './physics.js';
 import { initAnalytics, laneFor, shotQuality, trackShot, trackLead, samplePressure, liveAnalytics } from './analytics.js';
-import { initUltimates, evaluateAutoUltimate, evaluateLiveDefensiveUltimate, applyUltimateShotOutcome, triggerCoachAwaken, clearUltimatePause }
+import { initUltimates, evaluateManualUltimateState, evaluateAutoUltimate, evaluateLiveDefensiveUltimate, applyUltimateShotOutcome, triggerCoachAwaken, clearUltimatePause }
   from './ultimates.js';
 
 export { seededRandom };
@@ -51,7 +51,8 @@ function halfCourtShooter(offense,attack,ace,spot,selected) {
   return selected;
 }
 
-function publicPlayer(p) {
+function publicPlayer(p,g) {
+  const manual=evaluateManualUltimateState(g,p);
   const { id,side,teamId,nameCn,nameEn,jersey,pos,slot,ovr,x,y,z,vx,vz,facing,action,hasBall,
     fouledOut,mood,energy,pts,reb,oreb,dreb,ast,stl,blk,tov,pf,fgm,fga,tpm,tpa,ftm,fta,art,trait }=p;
   const rating=computePlayerRating(p);
@@ -64,7 +65,7 @@ function publicPlayer(p) {
     stamina:round(p.stamina),fouls:pf,fouledOut,mood,energy,skillEnergy:energy,pts,reb,oreb,dreb,ast,stl,blk,tov,pf,
     fgm,fga,tpm,tpa,ftm,fta,art,trait,min:round(p.min),
     ultId:p.ultId,ultName:p.ultName,ultEn:p.ultEn,ultTrigger:p.ultTrigger,ultKind:p.ultKind,
-    ultTheme:p.ultTheme,ultArt:p.ultArt,ultReady:slot<5 && !fouledOut && !p.knockdownTicks && !p.getUpTicks && energy>=ULTIMATE_RULES.awakenCost,
+    ultTheme:p.ultTheme,ultArt:p.ultArt,...manual,ultReady:manual.ultManualAllowed,
     awakened:p.hot>0,hot:p.hot,visualProfileId:p.visualProfileId,heightCm:p.heightCm,weightKg:p.weightKg };
 }
 
@@ -78,37 +79,50 @@ function gameRoster(players,side) {
   const [ace,second]=players.slice(0,5).sort((a,b)=>b.ovr-a.ovr);
   // Materialize the complete set of properties once. Growing each roster row
   // in place leaves the physics loop with slow dictionary-backed lookups.
-  return players.map((p,i) => ({ ...initPlayerBody({
-    // A single field order keeps academy and signature players on the same
-    // fast path, without copying card metadata or career stats into physics.
-    id:p.id,teamId:p.teamId,nameCn:p.nameCn,nameEn:p.nameEn,jersey:p.jersey,pos:p.pos,
-    isStarter:p.isStarter,ovr:p.ovr,ratings:p.ratings,art:p.art,trait:p.trait,
-    heightCm:p.heightCm,weightKg:p.weightKg,visualProfileId:p.visualProfileId,
-    ultId:p.ultId,ultName:p.ultName,ultEn:p.ultEn,ultTrigger:p.ultTrigger,ultKind:p.ultKind,
-    ultTheme:p.ultTheme,ultArt:p.ultArt,...blankStats(),side,slot:i,x:-sign(side)*(2+i%5),y:0,z:((i%5)-2)*2.45,
-    facing:sign(side)*Math.PI/2,stamina:100-(p.fatigue ?? 0),xPts:0,
-    fouledOut:false,mood:'normal',energy:p===ace?100:p===second && p.ovr>=90?80:45,misses:0,hot:0,
-  }) }));
+  return players.map((p,i) => {
+    const ult=getUltimateForPlayer(p);
+    return { ...initPlayerBody({
+      // A single field order keeps academy and signature players on the same
+      // fast path, without copying card metadata or career stats into physics.
+      id:p.id,teamId:p.teamId,nameCn:p.nameCn,nameEn:p.nameEn,jersey:p.jersey,pos:p.pos,
+      isStarter:p.isStarter,ovr:p.ovr,ratings:p.ratings,art:p.art,trait:p.trait,
+      heightCm:p.heightCm,weightKg:p.weightKg,visualProfileId:p.visualProfileId,
+      ultId:p.ultId,ultName:p.ultName,ultEn:p.ultEn,ultTrigger:p.ultTrigger,ultKind:p.ultKind,
+      ultTriggerMode:ult.triggerMode,ultSideScope:ult.sideScope,
+      ultTheme:p.ultTheme,ultArt:p.ultArt,...blankStats(),side,slot:i,x:-sign(side)*(2+i%5),y:0,z:((i%5)-2)*2.45,
+      facing:sign(side)*Math.PI/2,stamina:100-(p.fatigue ?? 0),xPts:0,
+      fouledOut:false,mood:'normal',energy:p===ace?100:p===second && p.ovr>=86?85:i<5?60:45,misses:0,hot:0,
+    }) };
+  });
 }
 
 export class MatchEngine extends EventEmitter {
   constructor({db,homeTeam,awayTeam,isClassic=false,homePlayers,awayPlayers,
-    fixture=null,venueId,plateMode,speed=1,seed=randomInt(2**32),autoCoach=false}) {
+    fixture=null,venueId,plateMode,speed=1,seed=randomInt(2**32),autoCoach=false,
+    isOnline=false,allowSpeedControl=!isOnline,matchMode=isOnline?'online_pvp':isClassic?'ai_classic':'career',
+    onlineMeta=null,onComplete=null}) {
     super();
     validateTactics({venueId,plateMode});
-    if (!speeds.includes(speed)) fail('比赛速度只能为 0、1、2 或 4');
+    this.isOnline=Boolean(isOnline);
+    this.allowSpeedControl=Boolean(allowSpeedControl);
+    this.matchMode=matchMode;
+    this.onlineMeta=onlineMeta ? { ...onlineMeta } : null;
+    this.onComplete=typeof onComplete==='function' ? onComplete : null;
+    if (!this.allowSpeedControl) speed=1;
+    else if (!speeds.includes(speed)) fail('比赛速度只能为 0、1、2 或 4');
     this.db=db;
     this.matchId='match_'+randomUUID();
     this.fixture=fixture;
     this.isClassic=isClassic;
-    this.day=isClassic ? 0 : fixture?.day ?? meta(db).day;
-    this.gameLabel=isClassic ? 'CLASSIC' : fixture?.gameLabel ?? `G${48+this.day}`;
+    this.day=(isClassic || isOnline) ? 0 : fixture?.day ?? meta(db).day;
+    this.gameLabel=isOnline ? (matchMode==='online_friendly' ? 'FRIENDLY' : 'ONLINE')
+      : isClassic ? 'CLASSIC' : fixture?.gameLabel ?? `G${48+this.day}`;
     this.venueId=venueId ?? fixture?.venueId ?? homeTeam.venueId;
     this.plateMode=plateMode ?? homeTeam.plateMode ?? LNSY_VENUES[this.venueId].defaultPlate;
     this.rand=seededRandom(seed);
     this.teams={home:homeTeam,away:awayTeam};
     const drafted={home:homePlayers,away:awayPlayers};
-    this.players=pair(side=>gameRoster(isClassic ? drafted[side] : roster(db,this.teams[side].id),side));
+    this.players=pair(side=>gameRoster((isClassic || isOnline || drafted[side]) ? drafted[side] : roster(db,this.teams[side].id),side));
     this.lineups=pair(side=>this.players[side].slice(0,5));
     this.benches=pair(side=>this.players[side].slice(5));
     this.bodies=[...this.lineups.home,...this.lineups.away];
@@ -129,6 +143,7 @@ export class MatchEngine extends EventEmitter {
     });
     this.status='live';
     this.speed=speed;
+    this.lastLiveSpeed=speed>0?speed:1;
     this.quarter=1;
     this.remaining=rules.quarterSeconds*TICK_HZ;
     this.score=pair(()=>0);
@@ -149,6 +164,14 @@ export class MatchEngine extends EventEmitter {
     this.disposed=false;
     this.setMaxListeners(0);
     this.begin('home');
+  }
+
+  emit(event, ...args) {
+    if (event === events.CONTACT_EVENT && args[0]?.kind === 'screen') {
+      const screener = this.bodies.find(p => p.id === args[0].actorId);
+      if (screener) boost(screener, 8);
+    }
+    return super.emit(event, ...args);
   }
 
   get clock() { return round(this.remaining/TICK_HZ); }
@@ -193,11 +216,13 @@ export class MatchEngine extends EventEmitter {
     const homeMatchup=this.possession==='home'?tacticalMatchup:this.matchup('home');
     return {
       matchId:this.matchId,isClassic:this.isClassic,gameLabel:this.gameLabel,status:this.status,clock:this.clock,quarter:this.quarter,
+      isOnline:this.isOnline,allowSpeedControl:this.allowSpeedControl,matchMode:this.matchMode,
+      onlineMeta:this.onlineMeta ? { ...this.onlineMeta } : null,
       shotClock:this.shotClock,speed:this.speed,score:{...this.score},quarterScores:pair(s=>[...this.quarterScores[s]]),
-      possession:this.possession,ball:publicBall(this.ball),players:this.bodies.map(publicPlayer),
+      possession:this.possession,ball:publicBall(this.ball),players:this.bodies.map(p=>publicPlayer(p,this)),
       playContext:playContext(this.play,this),contacts:this.contacts.slice(),
       liveAnalytics:liveAnalytics(this,homeStats,awayStats,homeMatchup,this.completed),
-      homeBench:this.benches.home.map(publicPlayer),awayBench:this.benches.away.map(publicPlayer),
+      homeBench:this.benches.home.map(p=>publicPlayer(p,this)),awayBench:this.benches.away.map(p=>publicPlayer(p,this)),
       homeTeam:teamInfo(this.teams.home),awayTeam:teamInfo(this.teams.away),
       homeColor:this.teams.home.primaryColor,awayColor:this.teams.away.primaryColor,
       homeStats,awayStats,
@@ -246,17 +271,19 @@ export class MatchEngine extends EventEmitter {
     if (oreb && outlet?.slot<5) shooter=outlet;
     else if (!fast && !oreb) shooter=halfCourtShooter(offense,attack,ace,spot,shooter);
     const defender=defense[shooter.slot];
-    const quick=oreb || this.remaining<30;
+    const realRemaining=Math.max(2,Math.ceil(this.remaining/rules.clockTimeScale));
+    const quick=oreb || realRemaining<24;
     const tempo=clamp((analysis.pace/96)**0.65,0.81,1.23);
     const duration=(oreb?14:fast?42:61)+(rand()-0.5)*(oreb?6:10);
     const stall=rand()<0.008 && !quick;
-    const releaseAt=Math.max(1,Math.min(this.remaining-1,stall?125:Math.min(74,Math.round(duration/tempo))));
+    const releaseAt=Math.max(1,Math.min(realRemaining-1,stall?125:Math.min(74,Math.round(duration/tempo))));
     const roll=rand();
     const turnover=!quick && !stall && roll<analysis.turnoverRate;
     const reach=!quick && !stall && !turnover && roll<analysis.turnoverRate+analysis.foulRate*0.32;
     const whistleAt=turnover || reach?Math.max(1,Math.floor(releaseAt*0.62)):releaseAt;
     const dunk=spot.zone==='rim' && shooter.ratings.ath>=80 && rand()<0.32;
     this.play={age:0,analysis,offense,dir,spot,three,shooter,defender,inbound,fast,quick,dunk,outlet,oreb,offTov,
+      scored:retained?Boolean(this.play?.scored):false,awakenedPlayer:null,
       releaseAt,flightTime:dunk?6:three?13:10,next:whistleAt,turnover,reach,
       steal:turnover && roll<analysis.stealRate,released:false,carom:null,rebounder:null,
       lockSlot:attack.findIndex(a=>a.id===analysis.lockedId),
@@ -274,7 +301,7 @@ export class MatchEngine extends EventEmitter {
     this.elapsed+=steps;
     for (const side of sides) {
       const {intensity,defenseScheme}=this.activeTactics[side];
-      const load=0.24*INTENSITY_LEVELS[intensity-1].drainMod*
+      const load=0.18*INTENSITY_LEVELS[intensity-1].drainMod*
         (side===this.possession?1:DEFENSIVE_SCHEMES[defenseScheme].staminaDrain);
       for (const p of this.lineups[side]) {
         // Minutes are scaled to a 48-minute NBA box score.
@@ -283,7 +310,7 @@ export class MatchEngine extends EventEmitter {
         p.stamina=Math.max(0,p.stamina-seconds*load*(1.18-0.0035*p.ratings.ath)*role);
         if (p.stamina<35) p.mood='gloomy';
       }
-      for (const p of this.benches[side]) recover(p,seconds*2.1);
+      for (const p of this.benches[side]) recover(p,seconds*1.6);
     }
   }
 
@@ -300,7 +327,8 @@ export class MatchEngine extends EventEmitter {
     this.run=side==='home'?Math.max(0,this.run)+n:Math.min(0,this.run)-n;
     this.momentum=clamp(this.momentum*0.89+sign(side)*n*4,-100,100);
     if (Math.abs(this.run)>=8 && Math.abs(this.run)-n<8) samplePressure(this,'run',side);
-    if (awardEnergy) boost(player,12);
+    if (this.play && side===this.possession) this.play.scored=true;
+    if (awardEnergy) boost(player,18);
   }
 
   foul(defender,delayTicks=0) {
@@ -437,7 +465,9 @@ export class MatchEngine extends EventEmitter {
       p.released=true;
       return this.endPeriod();
     }
-    this.nextPossession(ft.afterSide ?? other(ft.side),ft.afterOptions ?? {inbound:true,awakening:ft.awakening});
+    this.nextPossession(ft.afterSide ?? other(ft.side),ft.afterOptions ?? {
+      inbound:true,awakening:ft.awakening,awakenedPlayer:p.awakenedPlayer,
+    });
   }
 
   // A last eligible player can foul out on a play that otherwise resumes with an inbound.
@@ -466,7 +496,7 @@ export class MatchEngine extends EventEmitter {
         this.log('foul',side,`${handler.nameCn}带球撞人`,'防守提前站定，球权交换。',handler);
       } else if (steal) {
         p.defender.stl++;
-        boost(p.defender,10);
+        boost(p.defender,16);
         p.defender.mood='happy';
         this.log('steal',opp,`${p.defender.nameCn}抢断！`,`截下${handler.nameCn}的传球，反击启动。`,p.defender,'断!!');
       } else this.log('turnover',side,this.shotTicks<=0?'24 秒进攻违例':`${handler.nameCn}传球出界`,'攻守交换。',handler);
@@ -549,6 +579,8 @@ export class MatchEngine extends EventEmitter {
     const p=this.play, side=this.possession, opp=other(side), a=p.shooter, d=p.defender;
     const {x,z,zone}=p.spot, {three}=p;
     const awakening=ultimate?.source==='coach_awaken';
+    // A miss or an and-one can defer the possession change until after a rebound or free throw.
+    if (awakening) p.awakenedPlayer=ultimate.player;
     if (p.contestDist<=1.8 || blocked) this.advanced[opp].contests++;
     const points=made?(three?3:2):0;
     if (p.hotShot && a.hot) a.hot--;
@@ -568,7 +600,7 @@ export class MatchEngine extends EventEmitter {
         a.action='celebrate';
       }
       if (p.passCount && p.passer!==a && (ultimate || this.rand()<OFFENSIVE_PLAYS[p.offense].assistMod*0.74)) {
-        p.passer.ast++; boost(p.passer,10);
+        p.passer.ast++; boost(p.passer,14);
       }
       a.misses=0; a.mood='happy';
       if (!ultimate) this.log('score',side,`${a.nameCn}${p.dunk?'暴扣得手':three?'三分命中':'两分打进'}`,
@@ -579,7 +611,7 @@ export class MatchEngine extends EventEmitter {
       if (blocked) {
         const blocker=ultimate?.player ?? d;
         blocker.blk++;
-        if (!awakening) boost(blocker,10);
+        if (!awakening) boost(blocker,16);
         if (!ultimate) {
           emitContact(this,'block',d,a,1);
           this.log('block',opp,`${d.nameCn}封盖！`,`挡下${a.nameCn}的出手。`,d,'大帽!!');
@@ -599,6 +631,7 @@ export class MatchEngine extends EventEmitter {
       // A defensive steal on the putback must preserve the original shot, even at the horn.
       a.reb++;
       a.oreb++;
+      boost(a,12);
       this.log('rebound',side,`${a.nameCn}抢到前场篮板`,'落地时遭遇夹击。',a);
       return;
     }
@@ -614,11 +647,11 @@ export class MatchEngine extends EventEmitter {
       return;
     }
     if (blocked && awakening) {
-      this.nextPossession(opp,{fast:true,outlet:ultimate.player,awakening});
+      this.nextPossession(opp,{fast:true,outlet:ultimate.player,awakening,awakenedPlayer:ultimate.player});
       return;
     }
     if (made || this.remaining<=0) {
-      this.nextPossession(opp,{inbound:true,awakening});
+      this.nextPossession(opp,{inbound:true,awakening,awakenedPlayer:p.awakenedPlayer});
       return;
     }
     this.startRebound();
@@ -659,9 +692,12 @@ export class MatchEngine extends EventEmitter {
     r.reb++;
     if (oreb) {
       r.oreb++;
+      boost(r,12);
       this.log('rebound',r.side,`${r.nameCn}抢到前场篮板`,'进攻时间回到 14 秒。',r);
-    } else { r.dreb++; boost(r,6); }
-    this.nextPossession(r.side,{oreb,fast:!oreb && this.rand()<0.24,outlet:r});
+    } else { r.dreb++; boost(r,10); }
+    const {awakenedPlayer}=this.play;
+    this.nextPossession(r.side,{oreb,fast:!oreb && this.rand()<0.24,outlet:r,
+      awakening:Boolean(awakenedPlayer),awakenedPlayer});
   }
 
   swap(out,into) {
@@ -727,10 +763,21 @@ export class MatchEngine extends EventEmitter {
       const lane=play.lane ?? laneFor(play.attack[play.carrier].z,play.dir);
       this.lanes[this.possession][lane]++;
     }
+    if (!options?.retained && (side!==this.possession || options?.camelStop)) {
+      const prevPossession=this.possession;
+      const defendersSide=other(prevPossession);
+      const defensiveStop=Boolean(options?.camelStop || !this.play?.scored);
+      const skipPlayer=options?.awakening ? options.awakenedPlayer : null;
+      for (const s of sides) {
+        const reward=6+(defensiveStop && s===defendersSide ? 4 : 0);
+        for (const a of this.lineups[s]) if (a!==skipPlayer) boost(a,reward);
+      }
+    }
     if (!this.remaining) return this.endPeriod();
+    const awayIsHuman=this.isOnline && this.matchMode==='online_pvp';
     for (const s of sides) {
+      const ai=(s==='away' && !awayIsHuman) || this.autoCoach;
       for (const a of [...this.lineups[s]]) {
-        const ai=s==='away' || this.autoCoach;
         const trouble=a.pf>=(this.quarter<=2?3:this.quarter===3?4:5);
         if (a.stamina<(ai?58:43) || (ai && trouble && this.clock>30)) this.rotate(s,a);
       }
@@ -738,7 +785,7 @@ export class MatchEngine extends EventEmitter {
     this.begin(side,options);
     // Leave the coach in control immediately after an awakening, at every speed.
     if (options?.awakening) return;
-    if (this.run>=8 && this.timeouts.away>0) this.timeout('away');
+    if (!awayIsHuman && this.run>=8 && this.timeouts.away>0) this.timeout('away');
     else if (this.autoCoach && this.run<=-8 && this.timeouts.home>0) this.timeout('home');
   }
 
@@ -748,6 +795,7 @@ export class MatchEngine extends EventEmitter {
     if (this.quarter>=rules.quarters && this.score.home!==this.score.away) return this.finish();
     this.quarter++;
     const ot=this.quarter>rules.quarters;
+    const awayIsHuman=this.isOnline && this.matchMode==='online_pvp';
     this.remaining=(ot?rules.overtimeSeconds:rules.quarterSeconds)*TICK_HZ;
     this.teamFouls=pair(()=>0);
     this.run=0;
@@ -756,7 +804,7 @@ export class MatchEngine extends EventEmitter {
     for (const s of sides) {
       this.quarterScores[s].push(0);
       for (const a of this.players[s]) recover(a,ot?10:18);
-      if (s==='home' && !this.autoCoach) continue;
+      if (s==='home' ? !this.autoCoach : awayIsHuman) continue;
       const opponent=this.activeTactics[other(s)];
       const counter=OFFENSIVE_PLAYS[opponent.offensePlay].counteredBy[0];
       const offense=Object.values(OFFENSIVE_PLAYS).find(play=>play.countersDefense.includes(opponent.defenseScheme));
@@ -782,6 +830,7 @@ export class MatchEngine extends EventEmitter {
   }
 
   checkDare(final=false) {
+    if (this.isOnline) return;
     if (!final && this.quarter>=4 && Math.abs(this.score.home-this.score.away)<=10 && !this.clutchOffered) {
       this.clutchOffered=true;
       this.offerDare();
@@ -807,7 +856,7 @@ export class MatchEngine extends EventEmitter {
     this.pauseTicks=manual?0:18;
     if (manual) this.speed=0;
     this.log('timeout',side,`${this.teams[side].shortCn}请求暂停`,'围成一圈，恢复体能，重新布置攻防。');
-    if (manual || (this.quarter>=3 && Math.abs(this.score.home-this.score.away)<=10)) this.offerDare();
+    if (!this.isOnline && (manual || (this.quarter>=3 && Math.abs(this.score.home-this.score.away)<=10))) this.offerDare();
   }
 
   // A ball released before the horn stays live until it reaches the rim.
@@ -836,9 +885,13 @@ export class MatchEngine extends EventEmitter {
       return;
     }
     if (this.remaining>0) {
-      this.condition(1);
-      this.remaining--;
-      if (this.elapsed%(10*TICK_HZ)===0) samplePressure(this);
+      const clockStep=Math.min(this.remaining,rules.clockTimeScale);
+      this.condition(clockStep);
+      this.remaining-=clockStep;
+      const bucketTicks=10*TICK_HZ;
+      if (Math.ceil((this.elapsed+rules.clockTimeScale)/bucketTicks)>Math.ceil(this.elapsed/bucketTicks) || this.remaining===0) {
+        samplePressure(this);
+      }
     }
     p.age++;
     if (!p.released) this.shotTicks-=20;
@@ -893,23 +946,31 @@ export class MatchEngine extends EventEmitter {
     return this;
   }
 
-  handleCommand(message) {
+  handleCommand(message,actorSide='home') {
+    const side=actorSide==='away'?'away':'home';
     if (this.disposed || this.completed) return;
     const data=message?.payload ?? message?.data ?? message;
     if (!data || typeof data!=='object' || Array.isArray(data)) fail('指令格式无效');
     switch (message.type) {
       case commands.SET_SPEED:
+        if (!this.allowSpeedControl && data.speed!==1) fail('联机模式不支持倍速或跳过比赛');
         if (!speeds.includes(data.speed)) fail('比赛速度无效');
+        if (data.speed>0) this.lastLiveSpeed=data.speed;
         this.speed=data.speed;
         if (this.speed===4) clearUltimatePause(this);
         if (this.speed>0) { this.status='live'; this.pauseTicks=0; }
         break;
+      case commands.RESUME_MATCH:
+        this.status='live';
+        this.pauseTicks=0;
+        this.speed=this.allowSpeedControl ? Math.max(1,this.speed || this.lastLiveSpeed || 1) : 1;
+        break;
       case commands.SET_TACTICS: {
         validateTactics(data);
-        const tactics=this.activeTactics.home;
+        const tactics=this.activeTactics[side];
         for (const k of ['offensePlay','defenseScheme','intensity']) if (data[k]!==undefined) tactics[k]=data[k];
         this.refreshMatchup();
-        this.log('tactics','home','战术指令已传达',OFFENSIVE_PLAYS[tactics.offensePlay].nameCn);
+        this.log('tactics',side,'战术指令已传达',OFFENSIVE_PLAYS[tactics.offensePlay].nameCn);
         break;
       }
       case commands.SET_VENUE_PLATE:
@@ -917,22 +978,23 @@ export class MatchEngine extends EventEmitter {
         this.plateMode=data.plateMode;
         break;
       case commands.SUBSTITUTE: {
-        const out=this.lineups.home.find(a=>a.id===canonicalPlayerId(data.outPlayerId));
-        const into=this.benches.home.find(a=>a.id===canonicalPlayerId(data.inPlayerId));
+        const out=this.lineups[side].find(a=>a.id===canonicalPlayerId(data.outPlayerId));
+        const into=this.benches[side].find(a=>a.id===canonicalPlayerId(data.inPlayerId));
         if (!out || !into || into.fouledOut) fail('换人无效，请检查场上和替补名单');
         this.swap(out,into);
         this.refreshMatchup();
         break;
       }
       case commands.TRIGGER_SKILL:
-        triggerCoachAwaken(this,canonicalPlayerId(data.playerId));
+        triggerCoachAwaken(this,data.playerId==null?null:canonicalPlayerId(data.playerId),side);
         break;
       case commands.ULTIMATE_DONE:
         if (data.ultEventId && this.activeUltimate?.ultEventId!==data.ultEventId) return;
         clearUltimatePause(this);
         break;
       case commands.CALL_TIMEOUT:
-        this.timeout('home',true);
+        if (this.speed>0) this.lastLiveSpeed=this.speed;
+        this.timeout(side,true);
         clearUltimatePause(this);
         break;
       case commands.RESOLVE_DARE:
@@ -941,7 +1003,9 @@ export class MatchEngine extends EventEmitter {
         if (data.accept) Object.assign(this.activeDare,{accepted:true,base:this.score.home,deadline:this.elapsed+this.activeDare.durationSec*TICK_HZ});
         else this.activeDare=null;
         break;
-      case commands.SIM_TO_END: return this.simToEnd();
+      case commands.SIM_TO_END:
+        if (!this.allowSpeedControl) fail('联机模式不支持倍速或跳过比赛');
+        return this.simToEnd();
       default: fail('未知教练指令');
     }
     this.emit(events.SNAPSHOT,this.snapshot());
@@ -966,8 +1030,11 @@ export class MatchEngine extends EventEmitter {
     // Group fractional FT probabilities in box-score order before rounding the team totals.
     for (const side of sides) this.advanced[side].xPts=this.players[side].reduce((sum,a)=>sum+a.xPts,0);
     const report=buildReport(this);
-    if (this.isClassic) {
+    if (this.isClassic || this.isOnline) {
       report.isClassic=true;
+      report.isOnline=this.isOnline;
+      report.matchMode=this.matchMode;
+      if (this.onlineMeta) report.onlineMeta={ ...this.onlineMeta };
       report.ultimates=this.ultHistory.slice();
     } else {
       saveResult(this.db,report,this.fixture);
@@ -982,6 +1049,7 @@ export class MatchEngine extends EventEmitter {
       score:{...this.score},finalScore:{...this.score},winnerSide:report.scoreboard.winnerSide,mvp:report.mvp,report};
     this.emit(events.SNAPSHOT,this.snapshot());
     this.emit(events.FINAL,this.final);
+    this.onComplete?.(this.final);
     return this.final;
   }
 
@@ -994,7 +1062,24 @@ export class MatchEngine extends EventEmitter {
 }
 
 export class MatchManager {
-  constructor(db) { this.db=db; this.games=new Map(); }
+  constructor(db, { completedTtlMs = 10 * 60 * 1000 } = {}) {
+    this.db = db;
+    this.games = new Map();
+    this.completedTtlMs = completedTtlMs;
+    this.cleanupTimers = new Map();
+  }
+
+  scheduleCleanup(game) {
+    game.once(events.FINAL, () => {
+      const id = game.matchId;
+      if (this.games.get(id) !== game) return;
+      const timer = setTimeout(() => {
+        if (this.games.get(id) === game && game.completed) this.remove(id);
+      }, this.completedTtlMs);
+      timer.unref();
+      this.cleanupTimers.set(id, timer);
+    });
+  }
 
   get(id) { return this.games.get(id); }
 
@@ -1021,18 +1106,32 @@ export class MatchManager {
       venueId:venueId ?? (scheduled?.awayTeamId===userTeamId && opponent===awayTeamId ?
         scheduled.venueId : homeTeam.venueId),plateMode,speed});
     this.games.set(game.matchId,game);
+    this.scheduleCleanup(game);
     // Keep the last final available to a reconnecting spectator.
     const finals=[...this.games.values()].filter(g=>!g.isClassic && g.completed);
     for (const old of finals.slice(0,-1)) this.remove(old.matchId);
     return game.start();
   }
 
-  startClassic({ room, homeTeam, awayTeam, homePlayers, awayPlayers, venueId, plateMode }) {
-    if (room.matchId) fail('本房间已开赛', 409);
-    const game = new MatchEngine({ isClassic: true, homeTeam, awayTeam, homePlayers, awayPlayers, venueId, plateMode });
+  startClassic({ room, homeTeam, awayTeam, homePlayers, awayPlayers, venueId, plateMode,
+    isOnline = false, allowSpeedControl = !isOnline, matchMode, onlineMeta = null, onComplete = null }) {
+    if (room?.matchId) fail('本房间已开赛', 409);
+    const game = new MatchEngine({ isClassic: true, homeTeam, awayTeam, homePlayers, awayPlayers, venueId, plateMode,
+      isOnline, allowSpeedControl, matchMode, onlineMeta, onComplete, speed: 1 });
     this.games.set(game.matchId, game);
-    room.matchId = game.matchId;
+    if (room) room.matchId = game.matchId;
+    this.scheduleCleanup(game);
     return game.start();
+  }
+
+  startClassicMatch(options) {
+    return this.startClassic(options);
+  }
+
+  startOnlineMatch({ room = null, homeTeam, awayTeam, homePlayers, awayPlayers, venueId, plateMode,
+    matchMode = 'online_pvp', onlineMeta = null, onComplete = null }) {
+    return this.startClassic({ room, homeTeam, awayTeam, homePlayers, awayPlayers, venueId, plateMode,
+      isOnline: true, allowSpeedControl: false, matchMode, onlineMeta, onComplete });
   }
 
   finishActive() {
@@ -1040,6 +1139,8 @@ export class MatchManager {
   }
 
   remove(id) {
+    clearTimeout(this.cleanupTimers.get(id));
+    this.cleanupTimers.delete(id);
     const game = this.games.get(id);
     if (!game) return;
     game.emit('disposed');

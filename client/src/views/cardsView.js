@@ -2,17 +2,63 @@
 // COURT BOSS // VIEW 3: Collectible Card Wall & 3D Z-Parallax Inspect (Cobalt)
 // ============================================================================
 
+import { getUltimateForPlayer } from '@shared/basketball-constants.js';
 import {
   escapeHtml,
   formatSalary,
   normalizePlayer,
   renderCardFrontHTML,
   renderCardBackHTML,
-  renderUltimateKind,
 } from './helpers.js';
 import { playUltimateCutinPreview } from './ultimateOverlay.js';
 
+// Older snapshots and catalogs may predate the v7 trigger metadata.
+const AUTO_ONLY = new Set(['s01', 's02', 's04', 's08', 's13', 's17', 's19', 's24',
+  'ult_role_pg', 'ult_role_sg', 'ult_role_sf', 'ult_role_pf', 'ult_role_c']);
+const DEFENSE_ONLY = new Set(['s01', 's06', 's09', 's23', 'ult_role_c']);
+
+function resolveUltimate(player) {
+  const ult = getUltimateForPlayer(player);
+  const key = ult.playerId ?? ult.id;
+  const triggerMode = player.ultTriggerMode ?? ult.triggerMode ??
+    (AUTO_ONLY.has(key) ? 'auto_only' : 'manual_or_auto');
+  const sideScope = player.ultSideScope ?? ult.sideScope ??
+    (key === 's21' ? 'both' : DEFENSE_ONLY.has(key) ? 'defense' : 'offense');
+  return { ult, triggerMode, sideScope };
+}
+
+function ultimateBadges(player, inspect = false) {
+  const { triggerMode, sideScope } = resolveUltimate(player);
+  const scope = sideScope === 'both' ? '攻防双端' : (inspect ? '仅' : '') + (sideScope === 'defense' ? '防守' : '进攻');
+  return `<span class="cb-ult-badges"><b>${triggerMode === 'auto_only' ? '仅自动' : '手动+自动'}</b>
+    <b class="cb-scope-${escapeHtml(sideScope)}">${scope}</b></span>`;
+}
+
+function ensureBadgeStyles() {
+  if (document.getElementById('cb-ult-mode-badges-style')) return;
+  const style = document.createElement('style');
+  style.id = 'cb-ult-mode-badges-style';
+  style.textContent = `
+    .cb-card-item { min-width: 0; text-align: center; }
+    .cb-card-item .card-shell { text-align: left; }
+    .cb-inspect-skill { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
+    .cb-ult-badges {
+      display: inline-flex; vertical-align: middle; gap: 2px; padding: 2px;
+      background: var(--ink); color: var(--paper); font: 400 13px/1.1 var(--font-display);
+    }
+    .cb-card-item > .cb-ult-badges {
+      margin-top: 9px; border: 2px solid var(--paper); box-shadow: 3px 3px 0 var(--ink);
+    }
+    .cb-ult-badges b { padding: 3px 6px; font-weight: 400; white-space: nowrap; }
+    .cb-scope-offense { background: var(--red); }
+    .cb-scope-defense { background: var(--blue); }
+    .cb-scope-both { background: var(--accent); color: var(--ink); }
+  `;
+  document.head.appendChild(style);
+}
+
 export function mountInspectModal(modalEl, ctx) {
+  ensureBadgeStyles();
   const stageEl = modalEl.querySelector('#inspect-stage');
   const innerEl = modalEl.querySelector('#inspect-inner');
   const frontEl = modalEl.querySelector('#inspect-front');
@@ -84,7 +130,7 @@ export function mountInspectModal(modalEl, ctx) {
     `;
     metaDesc.textContent = p.bio;
     metaUlt.innerHTML = `
-      <div>${renderUltimateKind(p.ultKind)} <span class="display">⚡ ${escapeHtml(p.ultName)}</span></div>
+      <div class="cb-inspect-skill"><span class="display">⚡ ${escapeHtml(p.ultName)}</span>${ultimateBadges(p, true)}</div>
       <div class="num">${escapeHtml(p.ultEn)}</div>
       <div class="inspect-trigger">判定条件：${escapeHtml(p.ultTrigger)}</div>
       ${escapeHtml(p.ultDesc)}
@@ -126,6 +172,7 @@ export function mountInspectModal(modalEl, ctx) {
 }
 
 export function createCardsView(root, ctx) {
+  ensureBadgeStyles();
   let filter;
   let groups;
   function render() {
@@ -137,8 +184,11 @@ export function createCardsView(root, ctx) {
             aria-pressed="${filter === key}">${label} (${list.length})</button>`).join('')}</div>
       </div>
       <div id="cards-wall" class="cards-wall">${groups[filter][1].map((p, index) =>
-        `<div class="card-shell" data-index="${index}" data-player-id="${escapeHtml(p.id)}" role="button"
-          tabindex="0" aria-label="检视 ${escapeHtml(p.nameCn)}">${renderCardFrontHTML(p)}</div>`).join('')}</div>`;
+        `<div class="cb-card-item">
+          <div class="card-shell" data-index="${index}" data-player-id="${escapeHtml(p.id)}" role="button"
+            tabindex="0" aria-label="检视 ${escapeHtml(p.nameCn)}">${renderCardFrontHTML(p)}</div>
+          ${ultimateBadges(p)}
+        </div>`).join('')}</div>`;
   }
 
   root.onclick = (event) => {

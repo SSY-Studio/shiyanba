@@ -946,27 +946,9 @@ function makeSwat() {
   return { meshes: [grid, hand, glass], update };
 }
 
-export function createSignaturePropsStage(scene) {
-  const stamp = new T.Object3D();
-  const effects = new Map([
-    ['shanxi_gravity', makeGravity(stamp)],
-    ['haoxuan_metronome', makeMetronome(stamp)],
-    ['yanfei_shatter', makeShatter(stamp)],
-    ['messi_phantom', makePhantoms(stamp)],
-    ['bellingham_buzzer', makeBuzzer(stamp)],
-    ['mabo_spike', makeSwat()],
-  ]);
+function makeOscar() {
   const { slate, hinge, star } = makeSlate();
-  const meshes = [slate, star];
-  for (const fx of effects.values()) meshes.push(...fx.meshes);
-  const { all, hide: hideAll, dispose } = stage(scene, meshes);
-
-  function update(choreoId, d) {
-    hideAll();
-    if (choreoId !== 'tailin_oscar') {
-      effects.get(choreoId)?.update(d);
-      return;
-    }
+  function update(d) {
     const { playProgress: p, heroPos: h, forward: f, right: r, camera } = d;
     const t = p * d.durations[2], bloom = smoothstep(p, 0.72, 0.95);
     slate.visible = p < 0.76;
@@ -980,5 +962,60 @@ export function createSignaturePropsStage(scene) {
     star.rotation.set(0.16, d.yaw + t * 4, -0.25 + 0.14 * sin(t * 7));
     star.scale.setScalar(smoothstep(p, 0.38, 0.5) + bloom * 0.55);
   }
-  return { all, update, hideAll, dispose };
+  return { meshes: [slate, star], update };
+}
+
+export function createSignaturePropsStage(scene) {
+  const stamp = new T.Object3D();
+  const factories = new Map([
+    ['shanxi_gravity', () => makeGravity(stamp)],
+    ['haoxuan_metronome', () => makeMetronome(stamp)],
+    ['yanfei_shatter', () => makeShatter(stamp)],
+    ['messi_phantom', () => makePhantoms(stamp)],
+    ['bellingham_buzzer', () => makeBuzzer(stamp)],
+    ['mabo_spike', makeSwat],
+    ['tailin_oscar', makeOscar],
+  ]);
+  const created = new Map(), allocated = [];
+  let activeChoreo = null;
+
+  function ensure(choreoId) {
+    if (created.has(choreoId)) return created.get(choreoId);
+    const factory = factories.get(choreoId);
+    if (!factory) return;
+    const fx = factory();
+    for (const m of fx.meshes) {
+      m.frustumCulled = false;
+      m.visible = false;
+      scene.add(m);
+      allocated.push(m);
+    }
+    created.set(choreoId, fx);
+    return fx;
+  }
+
+  function hideAll() {
+    for (let i = 0; i < allocated.length; i++) allocated[i].visible = false;
+    activeChoreo = null;
+  }
+
+  return {
+    get all() { return allocated; },
+    get activeChoreo() { return activeChoreo; },
+    prepare(choreoId) { return ensure(choreoId); },
+    update(choreoId, d) {
+      hideAll();
+      const fx = ensure(choreoId);
+      if (!fx) return;
+      activeChoreo = choreoId;
+      fx.update(d);
+    },
+    hideAll,
+    dispose() {
+      hideAll();
+      for (const m of allocated) release(m);
+      allocated.length = 0;
+      created.clear();
+    },
+  };
 }

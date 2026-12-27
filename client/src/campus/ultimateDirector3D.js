@@ -626,10 +626,11 @@ const returning = { cameraControlled: true, ballControlled: false, suppressLiveE
 export class UltimateDirector3D {
   constructor({ scene, camera, arena, pipe, rigs, ball, speedlines }) {
     Object.assign(this, { camera, arena, pipe, rigs, ball, speedlines });
+    this.scene = scene;
     this.fx = new ElementalEffects(scene);
-    this.desertFX = createDesertStageFX(scene);
+    this.desertFX = null;
     this.sigProps = createSignaturePropsStage(scene);
-    this.warmup = [...this.fx.all, ...this.desertFX.all, ...this.sigProps.all];
+    this.warmed = new WeakMap();
     this.post = { inkMode: 0, inkTone: paper, chromatic: 0 };
     this.phaseState = { phase: null, progress: 0, event: null };
     this.audio = new ArenaSynth();
@@ -671,14 +672,46 @@ export class UltimateDirector3D {
   }
 
   getWarmupMeshes() {
-    return this.warmup;
+    return this.fx.all;
+  }
+
+  ensureDesertFX() {
+    return this.desertFX ??= createDesertStageFX(this.scene);
+  }
+
+  // Hidden props never enter the render list. Compile their materials against
+  // the same output color space as the live scene, without drawing a frame.
+  warmProps(meshes, head) {
+    const { renderer, enabled, composer } = this.pipe;
+    if (!renderer?.compile) return;
+    const target = enabled ? composer.readBuffer : null;
+    if (this.warmed.get(meshes) === target && (!head || this.warmed.get(head) === target)) return;
+    const previous = renderer.getRenderTarget();
+    if (previous !== target) renderer.setRenderTarget(target);
+    try {
+      for (const mesh of meshes) renderer.compile(mesh, this.camera, this.scene);
+      if (head) renderer.compile(head, this.camera, this.scene);
+      this.warmed.set(meshes, target);
+      if (head) this.warmed.set(head, target);
+    } finally {
+      if (previous !== target) renderer.setRenderTarget(previous);
+    }
   }
 
   hideAllEffects() {
     this.fx.hide();
-    this.desertFX.hide();
+    this.desertFX?.hide();
     this.sigProps.hideAll();
     return true;
+  }
+
+  releaseLazyProps() {
+    if (this.event) this.skip();
+    this.desertFX?.hide();
+    this.desertFX?.dispose();
+    this.desertFX = null;
+    this.sigProps.dispose();
+    for (const player of this.rigs.players) player.disposeMorphs?.();
   }
 
   setPost(inkMode, tone, chromatic) {
@@ -850,6 +883,7 @@ export class UltimateDirector3D {
       }
     }
     if (this.camel) {
+      this.ensureDesertFX();
       along(this.other, this.origin, f, 2.36, this.right, -0.51);
       along(this.contact, this.origin, f, 1.28, this.right, -0.42, 1.43);
       along(this.pickup, this.origin, f, 1.49, this.right, -0.19);
@@ -859,13 +893,18 @@ export class UltimateDirector3D {
       along(this.bystanderPose.position, this.origin, f, 2.65, this.right, 1.31);
       this.bystanderPose.yaw = this.yaw + PI + 0.65;
       this.bystanderPose.lookTarget = this.contact;
-      // Compile and cache once outside the timeline, then leave the face intact until act one.
       this.hero.setHeadMorph('camel');
+      const head = this.hero.headMorph?.group;
       this.hero.setHeadMorph(null);
-    } else if (this.choreoId === 'messi_phantom' && this.secondFoe) {
-      this.secondFoePose.position.copy(this.secondFoe.root.position);
-      this.secondFoePose.yaw = this.yaw + PI;
-      this.secondFoePose.lookTarget = this.heroPos;
+      this.warmProps(this.desertFX.all, head);
+    } else if (this.signature) {
+      const fx = this.sigProps.prepare(this.choreoId);
+      this.warmProps(fx.meshes);
+      if (this.choreoId === 'messi_phantom' && this.secondFoe) {
+        this.secondFoePose.position.copy(this.secondFoe.root.position);
+        this.secondFoePose.yaw = this.yaw + PI;
+        this.secondFoePose.lookTarget = this.heroPos;
+      }
     }
     this.playProgress = 0;
     this.scored = this.stomped = this.snapped = this.buzzed = this.cracked = false;
@@ -983,8 +1022,7 @@ export class UltimateDirector3D {
   dispose() {
     this.skip();
     this.fx.dispose();
-    this.desertFX.dispose();
-    this.sigProps.dispose();
+    this.releaseLazyProps();
     this.audio.dispose();
   }
 

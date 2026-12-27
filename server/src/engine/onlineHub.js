@@ -1,0 +1,661 @@
+import { randomUUID } from 'node:crypto';
+import { WebSocket } from 'ws';
+import { LNSY_VENUES, POSITIONS, SHIYAN_24, canonicalPlayerId, getUltimateForPlayer }
+  from '../../../shared/basketball-constants.js';
+import { WS_SERVER_EVENTS as events } from '../../../shared/protocol.js';
+import { decode, enrichPlayer, fail, insert, meta, transaction } from '../db/store.js';
+import { getNotices, getUserById, mergeTactics, validatePlayerIds } from './onlineAuth.js';
+import { MatchEngine } from './matchEngine.js';
+import { validateTactics } from './tacticsMath.js';
+
+const FINAL_TTL_MS = 10 * 60 * 1000;
+const DAILY_LIMIT = 3;
+const DAY_MS = 86400000;
+const BEIJING_OFFSET = 8 * 3600000;
+const RPS = ['rock', 'paper', 'scissors'];
+const PAIR = '((home_user_id=? AND away_user_id=?) OR (home_user_id=? AND away_user_id=?))';
+const MATCH_COLUMNS = `id, mode, home_user_id, away_user_id, home_club, away_club, home_coach, away_coach,
+  home_score, away_score, home_pts_delta, away_pts_delta, counted, created_at`;
+const cards = new Map(SHIYAN_24.toSorted((a, b) => a.draftRank - b.draftRank).map(p => {
+  const ultimate = getUltimateForPlayer(p);
+  return [p.id, { ...enrichPlayer(p), ultimate, ultTriggerMode: ultimate.triggerMode, ultSideScope: ultimate.sideScope }];
+}));
+
+function dailyCount(db, a, b, now) {
+  const start = Math.floor((now + BEIJING_OFFSET) / DAY_MS) * DAY_MS - BEIJING_OFFSET;
+  return db.prepare(`SELECT count(*) AS n FROM online_matches WHERE ${PAIR} AND created_at>=? AND created_at<?`)
+    .get(a, b, b, a, new Date(start).toISOString(), new Date(start + DAY_MS).toISOString()).n;
+}
+
+function matchSummary(row) {
+  return { ...decode(row), matchId: row.id, counted: Boolean(row.counted) };
+}
+
+function makeSeat(user, seat, controller, present) {
+  return {
+    seat, side: seat === 0 ? 'home' : 'away', userId: user.id, clubName: user.clubName, coachName: user.coachName, controller,
+    present, ready: false, rpsChoice: null, autoAt: null, autoPickMode: 'rank', presetOrder: user.wishIds,
+    playerIds: [], starterIds: [], benchIds: [], tactics: user.tactics,
+  };
+}
+
+function bestFive(seat) {
+  const ranked = seat.playerIds.map(id => cards.get(id)).sort((a, b) => a.draftRank - b.draftRank);
+  const starters = POSITIONS.map(pos => ranked.find(p => p.pos === pos));
+  const remaining = ranked.filter(p => !starters.includes(p));
+  return starters.map(p => (p ?? remaining.shift()).id);
+}
+
+function setStarters(seat, ids) {
+  if (ids.length !== 5 || !ids.every(id => seat.playerIds.includes(id))) fail('请从本队选出五名首发');
+  seat.starterIds = ids;
+  seat.benchIds = seat.playerIds.filter(id => !ids.includes(id));
+}
+
+function aiPick(seat, pool, random) {
+  const counts = Object.fromEntries(POSITIONS.map(pos => [pos, 0]));
+  for (const id of seat.playerIds) counts[cards.get(id).pos]++;
+  let high = -Infinity, best;
+  for (const player of pool) {
+    const depth = counts[player.pos];
+    const scarcity = pool.filter(p => p.pos === player.pos).length;
+    const coverage = depth === 0 ? 12 : depth === 1 ? 0 : -24;
+    const urgency = depth < 2 && scarcity <= 2 - depth ? 24 : 0;
+    const score = player.ovr + coverage + urgency + random() * 3;
+    if (score > high) {
+      high = score;
+      best = player.id;
+    }
+  }
+  return best;
+}
+
+function automated(seat) {
+  return seat.controller === 'ai' || !seat.present;
+}
+
+function matchOptions(room, db) {
+  const { venueId, plateMode, roomId, counted } = room;
+  const [home, away] = room.seats;
+  const matchMode = room.mode === 'pvp' ? 'online_pvp' : 'online_friendly';
+  const onlineMeta = { roomId, homeClub: home.clubName, awayClub: away.clubName,
+    homeCoach: home.coachName, awayCoach: away.coachName,
+    homeUserId: home.userId, awayUserId: away.userId, counted };
+  const options = { db, room, isClassic: true, isOnline: true, allowSpeedControl: false,
+    matchMode, onlineMeta, venueId, plateMode };
+  for (const seat of room.seats) {
+    const ai = seat.controller === 'ai';
+    const team = {
+      id: seat.userId, nameCn: seat.clubName, nameEn: seat.clubName, shortCn: seat.clubName,
+      abbr: seat.seat ? 'AWY' : 'HME', coachCn: seat.coachName || (ai ? '电脑' : '主帅'), coachEn: ai ? 'AI' : 'COACH',
+      primaryColor: seat.seat ? '#1b56e0' : '#c92a2a', secondaryColor: seat.seat ? '#f8f4ea' : '#ffd34d',
+      accentColor: seat.seat ? '#132867' : '#670c16', chemistry: 90, ...seat.tactics, venueId, plateMode,
+    };
+    options[seat.side + 'Team'] = team;
+    options[seat.side + 'Players'] = [...seat.starterIds, ...seat.benchIds].map((id, i) => ({
+      ...cards.get(id), teamId: team.id, isStarter: i < 5, lineupSlot: i, fatigue: 0,
+    }));
+  }
+  return options;
+}
+
+export class OnlineHub {
+  constructor(db, manager, { now = Date.now, random = Math.random, challengeTimeoutMs = 30000,
+    pickMs = 8000, aiDelayMs = 800, setupMs = 20000, rpsTimeoutMs = 15000 } = {}) {
+    Object.assign(this, { db, manager, now, random, challengeTimeoutMs, pickMs, aiDelayMs, setupMs, rpsTimeoutMs });
+    this.sockets = new Map();
+    this.userRoom = new Map();
+    this.rooms = new Map();
+    this.matchRooms = new Map();
+    this.challenges = new Map();
+  }
+
+  activeRoom(userId) {
+    const room = this.rooms.get(this.userRoom.get(userId));
+    return room && !['closed', 'final'].includes(room.phase) ? room : null;
+  }
+
+  getUserStatus(userId) {
+    if (this.activeRoom(userId)) return 'in_match';
+    for (const ws of this.sockets.get(userId) ?? []) {
+      if (ws.readyState === WebSocket.OPEN) return 'online';
+    }
+    return 'offline';
+  }
+
+  attachOnlineSocket(user, ws) {
+    const sockets = this.sockets.get(user.id) ?? new Set();
+    sockets.add(ws);
+    this.sockets.set(user.id, sockets);
+    this.db.prepare('UPDATE online_users SET last_seen_at=? WHERE id=?').run(new Date(this.now()).toISOString(), user.id);
+    ws.on('error', () => ws.terminate());
+    ws.once('close', () => {
+      sockets.delete(ws);
+      if (sockets.size || this.sockets.get(user.id) !== sockets) return;
+      this.sockets.delete(user.id);
+      this.setPresence(user.id, false);
+      this.broadcastLobby();
+    });
+    this.setPresence(user.id, true);
+    this.broadcastLobby();
+  }
+
+  setPresence(userId, present) {
+    const room = this.activeRoom(userId);
+    if (!room) return;
+    const seat = room.seats.find(s => s.userId === userId);
+    seat.present = present;
+    if (room.phase === 'draft' && room.currentSeat === seat.seat) {
+      room.pickDeadlineAt = present ? room.turnEndsAt : Math.min(room.turnEndsAt, this.now() + this.aiDelayMs);
+      this.armRoom(room);
+    } else if (room.phase === 'rps' || room.phase === 'lineup') {
+      seat.autoAt = present ? null : this.now() + this.aiDelayMs;
+      this.armRoom(room);
+    }
+    this.pushRoom(room);
+  }
+
+  pushToUser(userId, type, payload) {
+    const sockets = this.sockets.get(userId);
+    if (!sockets) return;
+    const message = JSON.stringify({ type, payload });
+    for (const ws of sockets) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (ws.bufferedAmount > 2 ** 20) ws.terminate();
+      else ws.send(message);
+    }
+  }
+
+  pushRoom(room) {
+    for (const seat of room.seats) {
+      if (seat.controller === 'human' && this.sockets.has(seat.userId)) {
+        this.pushToUser(seat.userId, 'room:update', this.roomView(room, seat.seat));
+      }
+    }
+  }
+
+  broadcastLobby() {
+    if (!this.sockets.size) return;
+    const clubs = this.rankings();
+    for (const id of this.sockets.keys()) this.pushToUser(id, 'lobby:update', this.getLobby({ id }, clubs));
+  }
+
+  getMe(user) {
+    const room = this.activeRoom(user.id);
+    return {
+      user: getUserById(this.db, user.id), notices: getNotices(this.db, user.id),
+      activeRoom: room ? this.getRoom(user, room.roomId) : null,
+    };
+  }
+
+  getLobby(user, clubs = this.rankings()) {
+    const incomingChallenges = [], outgoingChallenges = [];
+    for (const { dto } of this.challenges.values()) {
+      if (dto.targetUserId === user.id) incomingChallenges.push(dto);
+      if (dto.challengerUserId === user.id) outgoingChallenges.push(dto);
+    }
+    return { ...this.getMe(user), clubs, incomingChallenges, outgoingChallenges, leaderboardTop: clubs.slice(0, 10) };
+  }
+
+  rankings() {
+    return this.db.prepare(`SELECT id, club_name, coach_name, is_admin, points, wins, losses, pts_for, pts_against,
+      pts_for - pts_against AS point_diff, streak, created_at, last_seen_at FROM online_users
+      ORDER BY points DESC, point_diff DESC, pts_for DESC, wins DESC, created_at ASC, rowid`)
+      .all().map((row, i) => ({ ...decode(row), rank: i + 1, userId: row.id, status: this.getUserStatus(row.id) }));
+  }
+
+  getLeaderboard() {
+    const recentMatches = this.db.prepare(`SELECT ${MATCH_COLUMNS} FROM online_matches
+      ORDER BY created_at DESC, rowid DESC LIMIT 20`).all().map(matchSummary);
+    return { season: meta(this.db).season, rankings: this.rankings(), recentMatches };
+  }
+
+  getH2H(user, targetUserId) {
+    const target = getUserById(this.db, targetUserId);
+    if (!target) fail('找不到这支球队', 404);
+    const pair = [user.id, target.id, target.id, user.id];
+    const totals = this.db.prepare(`WITH games AS (
+      SELECT CASE WHEN home_user_id=? THEN home_score ELSE away_score END AS scored,
+        CASE WHEN home_user_id=? THEN away_score ELSE home_score END AS conceded
+      FROM online_matches WHERE ${PAIR})
+      SELECT count(*) AS games, count(*) FILTER (WHERE scored>conceded) AS wins,
+        count(*) FILTER (WHERE scored<conceded) AS losses,
+        coalesce(sum(scored),0) AS ptsFor, coalesce(sum(conceded),0) AS ptsAgainst FROM games`)
+      .get(user.id, user.id, ...pair);
+    const todayCount = dailyCount(this.db, user.id, target.id, this.now());
+    const summary = { ...totals, todayCount, todayRemaining: Math.max(0, DAILY_LIMIT - todayCount) };
+    const matches = this.db.prepare(`SELECT ${MATCH_COLUMNS} FROM online_matches WHERE ${PAIR}
+      ORDER BY created_at DESC, rowid DESC LIMIT 20`).all(...pair).map(matchSummary);
+    return { target: { ...target, status: this.getUserStatus(target.id) }, summary, matches };
+  }
+
+  createChallenge(challenger, { targetUserId, friendly = false, venueId = 'lnsy_j_east', plateMode } = {}) {
+    if (challenger.id === targetUserId) fail('不能挑战自己的球队');
+    const target = getUserById(this.db, targetUserId);
+    if (!target) fail('找不到这支球队', 404);
+    validateTactics({ venueId, plateMode });
+    if (this.activeRoom(challenger.id)) fail('你已有进行中的比赛', 409);
+    const venue = { venueId, plateMode: plateMode ?? LNSY_VENUES[venueId].defaultPlate };
+    if (friendly === true || this.getUserStatus(target.id) !== 'online') {
+      const room = this.createRoom('friendly_ai', getUserById(this.db, challenger.id), target, venue);
+      this.pushRoom(room);
+      this.broadcastLobby();
+      return { mode: room.mode, room: this.roomView(room, 0) };
+    }
+    for (const { dto } of this.challenges.values()) {
+      if (dto.challengerUserId === challenger.id && dto.targetUserId === target.id) fail('请等待对方回应', 409);
+    }
+    const now = this.now(), id = randomUUID();
+    const dto = {
+      id, challengeId: id, challengerUserId: challenger.id, challengerClub: challenger.clubName,
+      challengerCoach: challenger.coachName, targetUserId: target.id, targetClub: target.clubName,
+      targetCoach: target.coachName, ...venue, status: 'pending',
+      createdAt: now, expiresAt: now + this.challengeTimeoutMs,
+    };
+    const timer = setTimeout(() => this.resolveChallenge(id, 'expired'), this.challengeTimeoutMs).unref();
+    this.challenges.set(id, { dto, timer });
+    this.pushToUser(target.id, 'challenge:incoming', { ...dto, challenge: dto });
+    this.broadcastLobby();
+    return { challenge: dto };
+  }
+
+  resolveChallenge(id, status, room = null) {
+    const pending = this.challenges.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.challenges.delete(id);
+    const { dto } = pending;
+    dto.status = status;
+    [dto.challengerUserId, dto.targetUserId].forEach((userId, i) => {
+      this.pushToUser(userId, 'challenge:resolved', {
+        challengeId: id, status, room: room ? this.roomView(room, i) : null,
+      });
+    });
+    if (room) this.pushRoom(room);
+    this.broadcastLobby();
+  }
+
+  respondChallenge(user, challengeId, { accept } = {}) {
+    const dto = this.challenges.get(challengeId)?.dto;
+    if (!dto) fail('挑战不存在或已过期', 404);
+    if (dto.targetUserId !== user.id && !(dto.challengerUserId === user.id && accept === false)) {
+      fail('无权处理该挑战', 403);
+    }
+    if (this.now() >= dto.expiresAt) {
+      this.resolveChallenge(challengeId, 'expired');
+      fail('挑战已过期', 409);
+    }
+    if (!accept) {
+      this.resolveChallenge(challengeId, 'declined');
+      return { status: 'declined', room: null };
+    }
+    if (accept !== true) fail('挑战回应无效');
+    if (this.activeRoom(dto.challengerUserId) || this.activeRoom(dto.targetUserId)) {
+      this.resolveChallenge(challengeId, 'declined');
+      fail('有球队已进入比赛', 409);
+    }
+    const room = this.createRoom('pvp', getUserById(this.db, dto.challengerUserId),
+      getUserById(this.db, dto.targetUserId), dto);
+    this.resolveChallenge(challengeId, 'accepted', room);
+    return { status: 'accepted', room: this.roomView(room, 1) };
+  }
+
+  createRoom(mode, home, away, { venueId, plateMode }) {
+    const dailyPairCount = dailyCount(this.db, home.id, away.id, this.now());
+    const friendly = mode === 'friendly_ai';
+    const room = {
+      roomId: randomUUID(), mode, phase: 'rps', venueId, plateMode, dailyPairCount, counted: dailyPairCount < DAILY_LIMIT,
+      seats: [makeSeat(home, 0, 'human', friendly || this.getUserStatus(home.id) === 'online'),
+        makeSeat(away, 1, friendly ? 'ai' : 'human', !friendly && this.getUserStatus(away.id) === 'online')],
+      pool: [...cards.values()], picks: [], rpsRound: 1, rpsResult: null, firstPickSeat: null, currentSeat: null,
+      pickDeadlineAt: null, setupDeadlineAt: null, matchId: null, settlement: null, settled: false,
+    };
+    this.rooms.set(room.roomId, room);
+    for (const seat of room.seats) {
+      if (seat.controller === 'human') this.userRoom.set(seat.userId, room.roomId);
+    }
+    this.beginRps(room);
+    this.armRoom(room);
+    return room;
+  }
+
+  roomView(room, seatIndex) {
+    const { roomId, mode, phase, counted, dailyPairCount, venueId, plateMode, rpsRound, rpsResult, rpsDeadlineAt,
+      firstPickSeat, currentSeat, pickDeadlineAt, setupDeadlineAt, pool, picks, matchId, settlement } = room;
+    const seats = room.seats.map(({ rpsChoice, autoAt, ...seat }) => ({ ...seat, rpsSubmitted: Boolean(rpsChoice) }));
+    return structuredClone({
+      roomId, mode, phase, mySeat: seatIndex, counted, dailyPairCount, venueId, plateMode, rpsRound, rpsResult,
+      myRpsChoice: room.seats[seatIndex].rpsChoice, rpsDeadlineAt, firstPickSeat, currentSeat,
+      pickDeadlineAt, setupDeadlineAt, aiPending: phase === 'draft' && automated(seats[currentSeat]),
+      pool, picks, seats, matchId, settlement, serverNow: this.now(),
+    });
+  }
+
+  humanSeat(user, roomId) {
+    const room = this.rooms.get(roomId);
+    if (!room) fail('找不到联机房间', 404);
+    const seat = room.seats.find(s => s.userId === user.id && s.controller === 'human');
+    if (!seat) fail('你不是该房间的参赛教练', 403);
+    return { room, seat };
+  }
+
+  getRoom(user, roomId) {
+    const { room, seat } = this.humanSeat(user, roomId);
+    return this.roomView(room, seat.seat);
+  }
+
+  getRoomByMatchId(matchId) {
+    return this.matchRooms.get(matchId) ?? null;
+  }
+
+  resolveMatchSeatSide(matchId, userId) {
+    const room = this.getRoomByMatchId(matchId);
+    return room?.seats.find(s => s.userId === userId && s.controller === 'human')?.side ?? null;
+  }
+
+  beginRps(room) {
+    room.rpsDeadlineAt = this.now() + this.rpsTimeoutMs;
+    for (const seat of room.seats) {
+      seat.rpsChoice = null;
+      seat.autoAt = !seat.present && seat.controller === 'human' ? this.now() + this.aiDelayMs : null;
+    }
+  }
+
+  resolveRps(room) {
+    const [home, away] = room.seats;
+    if (!home.rpsChoice || !away.rpsChoice) return;
+    const diff = (RPS.indexOf(home.rpsChoice) - RPS.indexOf(away.rpsChoice) + 3) % 3;
+    const tie = diff === 0 && room.rpsRound < 3;
+    const winnerSeat = tie ? null : diff === 0 ? Math.floor(this.random() * 2) : diff === 1 ? 0 : 1;
+    room.rpsResult = {
+      round: room.rpsRound, homeChoice: home.rpsChoice, awayChoice: away.rpsChoice,
+      choices: [home.rpsChoice, away.rpsChoice], tie, winnerSeat, tieBreak: diff === 0 && !tie,
+    };
+    if (tie) {
+      room.rpsRound++;
+      this.beginRps(room);
+      return;
+    }
+    room.rpsDeadlineAt = null;
+    room.phase = 'draft';
+    room.firstPickSeat = winnerSeat;
+    this.beginTurn(room, winnerSeat);
+  }
+
+  beginTurn(room, seatIndex) {
+    room.currentSeat = seatIndex;
+    const now = this.now();
+    room.turnEndsAt = now + this.pickMs;
+    room.pickDeadlineAt = automated(room.seats[seatIndex]) ? now + this.aiDelayMs : room.turnEndsAt;
+  }
+
+  autoPick(room) {
+    const seat = room.seats[room.currentSeat];
+    if (!automated(seat) && seat.autoPickMode === 'random') {
+      return room.pool[Math.floor(this.random() * room.pool.length)].id;
+    }
+    const preferred = seat.presetOrder.find(id => room.pool.some(p => p.id === id));
+    return preferred ?? (automated(seat) ? aiPick(seat, room.pool, this.random) : room.pool[0].id);
+  }
+
+  pick(room, playerId, source) {
+    const index = room.pool.findIndex(p => p.id === playerId);
+    if (index < 0) fail('球员不存在或已被选走');
+    const seat = room.seats[room.currentSeat];
+    room.pool.splice(index, 1);
+    seat.playerIds.push(playerId);
+    room.picks.push({ seat: seat.seat, playerId, source, pickedAt: this.now() });
+    if (room.picks.length < 20) return this.beginTurn(room, 1 - seat.seat);
+    room.phase = 'lineup';
+    room.currentSeat = room.pickDeadlineAt = null;
+    room.setupDeadlineAt = this.now() + this.setupMs;
+    for (const side of room.seats) {
+      setStarters(side, bestFive(side));
+      side.ready = automated(side);
+      side.autoAt = null;
+    }
+  }
+
+  // A room owns one timer. Changing presence can shorten a deadline but never
+  // resets the full time available for the current turn or setup.
+  armRoom(room) {
+    clearTimeout(room.timer);
+    let dueAt;
+    if (room.phase === 'draft') dueAt = room.pickDeadlineAt;
+    else if (room.phase === 'rps' || room.phase === 'lineup') {
+      dueAt = room.rpsDeadlineAt ?? room.setupDeadlineAt;
+      for (const seat of room.seats) {
+        const done = room.phase === 'rps' ? seat.rpsChoice : seat.ready;
+        if (!done && seat.autoAt !== null) dueAt = Math.min(dueAt, seat.autoAt);
+      }
+    } else return;
+    room.dueAt = dueAt;
+    room.timer = setTimeout(() => this.onDeadline(room, dueAt), Math.max(0, dueAt - this.now())).unref();
+  }
+
+  onDeadline(room, now) {
+    if (room.phase === 'rps') {
+      for (const seat of room.seats) {
+        if (!seat.rpsChoice && (now >= room.rpsDeadlineAt || seat.controller === 'ai' ||
+            (seat.autoAt !== null && now >= seat.autoAt))) {
+          seat.rpsChoice = RPS[Math.floor(this.random() * RPS.length)];
+        }
+      }
+      this.resolveRps(room);
+    } else if (room.phase === 'draft') {
+      const source = automated(room.seats[room.currentSeat]) ? 'ai' : 'timeout';
+      this.pick(room, this.autoPick(room), source);
+    } else if (room.phase === 'lineup') {
+      for (const seat of room.seats) {
+        if (now >= room.setupDeadlineAt || (seat.autoAt !== null && now >= seat.autoAt)) seat.ready = true;
+      }
+    } else return;
+    this.advanceRoom(room);
+  }
+
+  advanceRoom(room) {
+    if (room.phase === 'lineup' && room.seats.every(s => s.ready)) return this.startMatch(room);
+    this.armRoom(room);
+    this.pushRoom(room);
+  }
+
+  roomAction(user, roomId, data = {}) {
+    const { room, seat } = this.humanSeat(user, roomId);
+    const { action } = data;
+    if (action === 'leave') {
+      if (room.phase === 'match') this.setPresence(user.id, false);
+      else if (room.phase === 'final') this.releaseRoom(room);
+      else this.closeRoom(room);
+      return this.roomView(room, seat.seat);
+    }
+    if (action === 'pick' && (room.phase !== 'draft' || room.currentSeat !== seat.seat)) {
+      fail('尚未轮到本队选人', 409);
+    }
+    if (room.dueAt != null && this.now() >= room.dueAt) {
+      this.onDeadline(room, this.now());
+      if (action === 'pick' && data.resolveTimeout === true) return this.roomView(room, seat.seat);
+      fail('操作已超时，请刷新房间', 409);
+    }
+    switch (action) {
+      case 'rps':
+        if (room.phase !== 'rps' || seat.rpsChoice) fail('当前不能再出拳', 409);
+        if (!RPS.includes(data.choice)) fail('请出石头、剪刀或布');
+        seat.rpsChoice = data.choice;
+        if (room.mode === 'friendly_ai') room.seats[1].rpsChoice = RPS[Math.floor(this.random() * RPS.length)];
+        this.resolveRps(room);
+        break;
+      case 'config': {
+        if (!['rps', 'draft'].includes(room.phase)) fail('当前无法更改选人设置', 409);
+        const { autoPickMode = seat.autoPickMode, presetOrder = seat.presetOrder } = data;
+        if (!['rank', 'random'].includes(autoPickMode)) fail('自动选人模式无效');
+        seat.presetOrder = validatePlayerIds(presetOrder);
+        seat.autoPickMode = autoPickMode;
+        break;
+      }
+      case 'pick':
+        if (data.resolveTimeout === true) fail('本轮倒计时尚未结束', 409);
+        this.pick(room, canonicalPlayerId(data.playerId), 'human');
+        break;
+      case 'quickDraft':
+        if (room.mode !== 'friendly_ai' || room.phase !== 'draft') fail('当前无法快速选人', 409);
+        while (room.phase === 'draft') {
+          this.pick(room, this.autoPick(room), automated(room.seats[room.currentSeat]) ? 'ai' : 'auto');
+        }
+        break;
+      case 'lineup':
+      case 'ready': {
+        if (room.phase !== 'lineup') fail('当前无法设置阵容', 409);
+        const tactics = mergeTactics(seat.tactics, data);
+        if (data.starterIds !== undefined) setStarters(seat, validatePlayerIds(data.starterIds));
+        seat.tactics = tactics;
+        if (seat.seat === 0) {
+          room.venueId = data.venueId ?? room.venueId;
+          room.plateMode = data.plateMode ?? room.plateMode;
+        }
+        if (action === 'ready') seat.ready = true;
+        break;
+      }
+      default: fail('未知房间操作');
+    }
+    const initialSnapshot = this.advanceRoom(room);
+    const view = this.roomView(room, seat.seat);
+    return initialSnapshot ? { ...view, initialSnapshot } : view;
+  }
+
+  startMatch(room) {
+    const options = matchOptions(room, this.db);
+    const start = this.manager.startOnlineMatch ?? this.manager.startOnline;
+    const game = start ? start.call(this.manager, options) : new MatchEngine(options);
+    const { matchMode, onlineMeta } = options;
+    Object.assign(game, { isOnline: true, allowSpeedControl: false, matchMode, onlineMeta });
+    if (!start) this.manager.games.set(game.matchId, game);
+    clearTimeout(room.timer);
+    room.dueAt = room.setupDeadlineAt = null;
+    room.matchId = game.matchId;
+    room.phase = 'match';
+    this.matchRooms.set(game.matchId, room);
+    game.once(events.FINAL, finalPayload => this.settleMatch(room, game, finalPayload));
+    game.once('matchError', () => this.closeRoom(room));
+    if (!start) game.start();
+    game.timer?.unref();
+    const initialSnapshot = game.snapshot();
+    for (const seat of room.seats) {
+      if (seat.controller === 'human') this.pushToUser(seat.userId, 'room:match_start', {
+        roomId: room.roomId, matchId: game.matchId, mode: room.mode, mySeat: seat.seat, initialSnapshot, onlineMeta,
+      });
+    }
+    this.pushRoom(room);
+    return initialSnapshot;
+  }
+
+  settleMatch(room, game, finalPayload) {
+    if (room.settled) return;
+    const [home, away] = room.seats;
+    const { homeScore, awayScore, report } = finalPayload;
+    const { matchId, mode } = room;
+    const homeWon = homeScore > awayScore;
+    const now = this.now();
+    const createdAt = new Date(now).toISOString();
+    const db = this.db;
+    const { settlement, notice, fullReport } = transaction(db, () => {
+      const dailyPairCount = dailyCount(db, home.userId, away.userId, now);
+      const counted = dailyPairCount < DAILY_LIMIT;
+      const homePtsDelta = counted && homeWon ? 3 : 0;
+      const awayPtsDelta = counted && !homeWon ? (mode === 'pvp' ? 3 : 1) : 0;
+      const settlement = {
+        matchId, mode, homeUserId: home.userId, awayUserId: away.userId,
+        homeClub: home.clubName, awayClub: away.clubName, homeCoach: home.coachName, awayCoach: away.coachName,
+        homeScore, awayScore,
+        counted, dailyPairCount, homePtsDelta, awayPtsDelta, winnerSide: homeWon ? 'home' : 'away', createdAt,
+      };
+      const fullReport = { ...report, isOnline: true, matchMode: game.matchMode,
+        onlineMeta: { ...game.onlineMeta, counted }, onlineSettlement: settlement };
+      insert(db, 'online_matches', {
+        id: matchId, mode, home_user_id: home.userId, away_user_id: away.userId,
+        home_club: home.clubName, away_club: away.clubName, home_coach: home.coachName, away_coach: away.coachName,
+        home_score: homeScore, away_score: awayScore,
+        home_pts_delta: homePtsDelta, away_pts_delta: awayPtsDelta, counted: Number(counted),
+        report_json: JSON.stringify(fullReport), created_at: createdAt,
+      });
+      const record = db.prepare(`UPDATE online_users SET points=points+?, wins=wins+?, losses=losses+?,
+        pts_for=pts_for+?, pts_against=pts_against+?,
+        streak=CASE WHEN ? THEN max(streak,0)+1 ELSE min(streak,0)-1 END WHERE id=?`);
+      const won = Number(homeWon);
+      record.run(homePtsDelta, won, 1 - won, homeScore, awayScore, won, home.userId);
+      record.run(awayPtsDelta, 1 - won, won, awayScore, homeScore, 1 - won, away.userId);
+      let notice;
+      if (mode === 'friendly_ai') {
+        const summary = `${home.clubName} ${homeScore} 比 ${awayScore} ${away.clubName}，` +
+          (homeWon ? '挑战者获胜' : 'AI 守擂成功') + (counted ? `，本队积分 +${awayPtsDelta}` : '，本场不计积分');
+        const payload = { matchId, challengerClub: home.clubName, defenderClub: away.clubName,
+          challengerCoach: home.coachName, defenderCoach: away.coachName,
+          homeScore, awayScore, defenderWon: !homeWon, ptsDelta: awayPtsDelta, counted, summary, createdAt };
+        const kind = 'offline_friendly';
+        const id = insert(db, 'online_notices', {
+          user_id: away.userId, kind, payload_json: JSON.stringify(payload), created_at: createdAt,
+        });
+        notice = { id, userId: away.userId, kind, payload, read: false, createdAt };
+      }
+      return { settlement, notice, fullReport };
+    });
+    Object.assign(report, fullReport);
+    room.settled = true;
+    room.settlement = settlement;
+    room.counted = game.onlineMeta.counted = settlement.counted;
+    room.dailyPairCount = settlement.dailyPairCount;
+    room.phase = 'final';
+    this.releaseRoom(room);
+    room.cleanupAt = now + FINAL_TTL_MS;
+    room.timer = setTimeout(() => this.removeRoom(room), FINAL_TTL_MS).unref();
+    if (notice) this.pushToUser(away.userId, 'notice:new', notice);
+    this.pushRoom(room);
+    this.broadcastLobby();
+  }
+
+  releaseRoom(room) {
+    for (const { userId } of room.seats) {
+      if (this.userRoom.get(userId) === room.roomId) this.userRoom.delete(userId);
+    }
+  }
+
+  removeRoom(room) {
+    clearTimeout(room.timer);
+    this.releaseRoom(room);
+    this.rooms.delete(room.roomId);
+    if (room.matchId) {
+      this.matchRooms.delete(room.matchId);
+      if (this.manager.get(room.matchId)) this.manager.remove(room.matchId);
+    }
+  }
+
+  closeRoom(room) {
+    room.phase = 'closed';
+    room.rpsDeadlineAt = room.pickDeadlineAt = room.setupDeadlineAt = null;
+    this.removeRoom(room);
+    this.pushRoom(room);
+    this.broadcastLobby();
+  }
+
+  sweep(now = this.now()) {
+    for (const [id, { dto }] of this.challenges) {
+      if (now >= dto.expiresAt) this.resolveChallenge(id, 'expired');
+    }
+    for (const room of this.rooms.values()) {
+      if (room.phase === 'final' && now >= room.cleanupAt) this.removeRoom(room);
+      else if (room.dueAt != null && now >= room.dueAt) this.onDeadline(room, now);
+    }
+    this.db.prepare('DELETE FROM online_sessions WHERE expires_at<=?').run(new Date(now).toISOString());
+  }
+
+  dispose() {
+    for (const { timer } of this.challenges.values()) clearTimeout(timer);
+    this.challenges.clear();
+    for (const room of this.rooms.values()) this.removeRoom(room);
+    for (const sockets of this.sockets.values()) {
+      for (const ws of sockets) ws.terminate();
+    }
+    this.sockets.clear();
+    this.userRoom.clear();
+    this.matchRooms.clear();
+  }
+}

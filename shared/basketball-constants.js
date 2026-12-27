@@ -198,7 +198,8 @@ export const INTENSITY_LEVELS = [
 // Real Basketball Game Rules & CBA Salary Cap Rules
 export const MATCH_RULES = {
   quarters: 4,
-  quarterSeconds: 180, // 3 real minutes per quarter (scaled pace = realistic ~95-115 scorelines!)
+  quarterSeconds: 180,
+  clockTimeScale: 4, // 45 live seconds per quarter at 15 Hz. Physics stays at 1×.
   overtimeSeconds: 60,
   shotClockSeconds: 24,
   offensiveReboundShotClock: 14,
@@ -243,9 +244,9 @@ export const PLAY_PHASES = [
 export const CONTACT_KINDS = ['screen', 'body_bump', 'boxout', 'block', 'knockdown', 'elbow'];
 
 export const ULTIMATE_RULES = {
-  maxPerMatch: 6,
-  cooldownTicks: 150,
-  awakenCost: 75,
+  maxPerMatch: 14,
+  cooldownTicks: 75,
+  awakenCost: 60,
   awakenOverdriveShots: 3,
   cinemaPauseTicks: 48,
 };
@@ -401,12 +402,16 @@ const ULTIMATE_ARCHETYPES = {
   iso_bulldoze: ['PG', 'quake', 'rival', [0.46, 0.22]],
 };
 
+const AUTO_ONLY_STARS = new Set(['s01', 's02', 's04', 's08', 's13', 's17', 's19', 's24']);
+
 function ultimate(id, playerId, archetype, nameCn, nameEn, triggerSummary, omenLine, okHeadline, missHeadline, desc, choreoId = archetype) {
   const [role, theme, artwork, anchor] = ULTIMATE_ARCHETYPES[archetype];
   const player = getShiyanPlayer(playerId);
   return [id, {
     id, ...(player && { playerId }), pos: player?.pos ?? role, nameCn, nameEn,
     kind: (archetype === 'chasedown_fortress' || archetype === 'desert_camel') ? 'guard' : 'attack',
+    triggerMode: !playerId || AUTO_ONLY_STARS.has(playerId) ? 'auto_only' : 'manual_or_auto',
+    sideScope: archetype === 'desert_camel' ? 'both' : archetype === 'chasedown_fortress' ? 'defense' : 'offense',
     ...(playerId === 's01' && { putbackOnAttack: true }),
     archetype, choreoId, theme, soundId: theme, palette: ULTIMATE_PALETTES[theme],
     art: player?.art ?? `/assets/ult/ult-${artwork}.webp`, eyeAnchor: player ? [0.5, 0.24] : anchor,

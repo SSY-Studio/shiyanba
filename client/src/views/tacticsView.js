@@ -121,6 +121,7 @@ export function createTacticsView(root, ctx) {
   }
 
   function render(dropSlotIdx = null) {
+    const me = ctx.getOnlineUser?.();
     const proj = computeProjections();
     const activePlayKey = playModeTab === 'offense' ? tactics.offensePlay : tactics.defenseScheme;
     const diagram = PLAY_DIAGRAMS[activePlayKey] || PLAY_DIAGRAMS.horns_pnr;
@@ -181,6 +182,7 @@ export function createTacticsView(root, ctx) {
       <div class="section-header-row">
         <div>
           <h1 class="extruded-wordmark section-heading">TACTICS BOARD // 战术与首发</h1>
+          ${me?.clubName ? `<div class="display" style="margin-top:12px;">${escapeHtml(me.clubName)}${me.coachName ? ' · 主帅 ' + escapeHtml(me.coachName) : ''}</div>` : ''}
         </div>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
           <div class="para-tabs">

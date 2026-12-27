@@ -11,6 +11,7 @@ export function createPassView(root, ctx) {
 
   function render(state, roster) {
     const current = ctx.isCurrent();
+    const me = ctx.getOnlineUser?.();
     const userTeamId = state.userTeamId || 'crimson_flame';
     const teamRaw = (state.teams || []).find((t) => t.id === userTeamId) || roster?.team;
     const team = normalizeTeam(teamRaw) || {
@@ -20,6 +21,12 @@ export function createPassView(root, ctx) {
       coachName: '林 战',
       coachNameEn: 'LIN ZHAN',
     };
+    const coachName = (me?.clubName && me.coachName) || team.coachName;
+    const clubName = me?.clubName || team.nameCn;
+    const onlineStats = me?.clubName && [
+      me.points != null && `${me.points} PT`,
+      me.rank > 0 && `#${me.rank}`,
+    ].filter(Boolean).join(' · ');
     const totalGames = Math.max(1, team.wins + team.losses);
     const winPct = ((team.wins / totalGames) * 100).toFixed(1);
     const activeVenueId = roster?.tactics?.venueId || roster?.tactics?.venue_id || 'lnsy_j_east';
@@ -36,7 +43,7 @@ export function createPassView(root, ctx) {
       <div class="pass-layout">
         <!-- Left: Tilted -1.5deg Vintage Coach Credential Pass with Red Stamp & Eyecatch Strip -->
         <div class="vintage-pass paper-grain">
-          <div class="red-stamp">A 级认证 · VERIFIED</div>
+          <div class="red-stamp">${onlineStats ? '联机 · ' + escapeHtml(onlineStats) : 'A 级认证 · VERIFIED'}</div>
           <div class="pass-header">
             <div>
               <h2>全国校园联赛主帅证</h2>
@@ -48,11 +55,11 @@ export function createPassView(root, ctx) {
           <div class="pass-rows">
             <div class="pass-kv">
               <label>HEAD COACH · 主教练</label>
-              <strong>${escapeHtml(team.coachName)} / ${escapeHtml(team.coachNameEn)}</strong>
+              <strong>${escapeHtml(coachName)}${me?.clubName ? '' : ' / ' + escapeHtml(team.coachNameEn)}</strong>
             </div>
             <div class="pass-kv">
               <label>FRANCHISE · 执教球队</label>
-              <strong>${escapeHtml(team.nameCn)}</strong>
+              <strong>${escapeHtml(clubName)}</strong>
             </div>
             <div class="pass-kv">
               <label>SEASON WIN% · 实时胜率</label>
@@ -78,7 +85,7 @@ export function createPassView(root, ctx) {
 
           <div class="pass-eyecatch-footer">
             <div class="eyecatch-strip">
-              <img src="/assets/coach-eyecatch.webp" alt="林战主帅眼神横条特写" />
+              <img src="/assets/coach-eyecatch.webp" alt="${escapeHtml(coachName)}主帅眼神横条特写" />
             </div>
           </div>
         </div>

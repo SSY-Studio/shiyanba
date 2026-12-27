@@ -20,11 +20,13 @@ let _pool;
 
 function texture(ball) {
   const c = canvas();
-  c.width = ball ? 512 : 48;
-  c.height = ball ? 256 : 80;
+  c.width = ball ? 256 : 32;
+  c.height = ball ? 128 : 48;
   const pen = c.getContext('2d');
+  // Preserve the original UV layout, including the seam width and slip border.
+  pen.scale(c.width / (ball ? 512 : 48), c.height / (ball ? 256 : 80));
   pen.fillStyle = ball?'#f66a24':'#0d1430';
-  pen.fillRect(0,0,c.width,c.height);
+  pen.fillRect(0,0,ball ? 512 : 48,ball ? 256 : 80);
   if (ball) {
     pen.strokeStyle = '#0d1430';
     pen.lineWidth = 7;
@@ -44,6 +46,8 @@ function texture(ball) {
   }
   const map = new T.CanvasTexture(c);
   map.colorSpace = T.SRGBColorSpace;
+  map.generateMipmaps = false;
+  map.minFilter = map.magFilter = T.LinearFilter;
   return map;
 }
 
@@ -108,7 +112,9 @@ function buildPool(initialSnapshot) {
   const target = decal(dash);
   const arrow = new T.Shape();
   arrow.moveTo(-.34,.83).lineTo(0,1.14).lineTo(.34,.83).lineTo(.34,.69).lineTo(0,.98).lineTo(-.34,.69);
-  const pick = decal(mergeGeometries([ring(.75,.052),new T.ShapeGeometry(arrow)]));
+  const pickParts = [ring(.75,.052),new T.ShapeGeometry(arrow)];
+  const pick = decal(mergeGeometries(pickParts));
+  for (const g of pickParts) g.dispose();
   const lane = add(flat(new T.PlaneGeometry(.063,.29)),basic(gold,{...floor,transparent:true,opacity : .77,depthWrite:false}),64);
   const ripple = add(flat(ring(1,.089)),basic(gold,{ side:T.DoubleSide }));
   const star = new T.Shape();
@@ -142,6 +148,8 @@ function buildPool(initialSnapshot) {
   };
   renderer.domElement.addEventListener('webglcontextlost',p.lost);
   p.destroy = () => {
+    if (p.destroyed) return;
+    p.destroyed = true;
     renderer.domElement.removeEventListener('webglcontextlost',p.lost);
     director.dispose();
     pipe.dispose();
@@ -152,12 +160,15 @@ function buildPool(initialSnapshot) {
       if (!o.isMesh) return;
       o.material.map?.dispose();
       o.material.dispose();
-      o.geometry.dispose();
+      // The ball and its ink outline use the same sphere.
+      if (o.geometry !== o.parent?.geometry) o.geometry.dispose();
       o.dispose?.();
     });
+    fx.removeFromParent();
+    speedlines.canvas.width = speedlines.canvas.height = 0;
     renderer.dispose();
     if (!renderer.getContext().isContextLost()) renderer.forceContextLoss();
-    _pool = null;
+    if (_pool === p) _pool = null;
   };
   return p;
 }
@@ -166,6 +177,8 @@ export class MatchRenderer3D {
   constructor({ container, venueId='lnsy_j_east', plateMode='dusk', risograph=true, cameraMode='broadcast', onFrame=null }) {
     Object.assign(this,{ container,venueId,plateMode,risograph,cameraMode,onFrame });
     this.seen = new Set();
+    this.dribbleOffset = new T.Vector3();
+    this.switchFrom = new T.Vector3();
     this.perf = { fps:0, frameMs:0, drawCalls:0 };
     this.frame = { playersScreen:Array.from({length:10},()=>({})),ballScreen:{},perf:this.perf };
     this.resize = () => {
@@ -206,8 +219,8 @@ export class MatchRenderer3D {
     this.ftShooter = null;
     for (const player of this.players) player.reset();
     this.carrier = this.players[0];
-    this.dribbleOffset = new T.Vector3();
-    this.switchFrom = new T.Vector3();
+    this.dribbleOffset.set(0, 0, 0);
+    this.switchFrom.set(0, 0, 0);
     this.ball = { state:'dribble', x:-4,z:0 };
     this.phase = this.time = this.punch = this.shake = this.hit = this.hold = 0;
     this.sign = this.speed = 1;
@@ -237,16 +250,13 @@ export class MatchRenderer3D {
           o.frustumCulled = false;
         }
       });
-      for (const mesh of p.director.getWarmupMeshes?.() || p.director.fx.all) mesh.visible = true;
+      for (const mesh of p.director.getWarmupMeshes()) mesh.visible = true;
       p.ftMarkers.visible = true;
-      const camel = this.find('s21') || this.players[0];
-      camel.setHeadMorph('camel');
       pipe.setEnabled(!this.risograph);
       pipe.render(0);
       pipe.setEnabled(this.risograph);
       pipe.render(0);
-      camel.setHeadMorph(null);
-      p.director.hideAllEffects?.() || p.director.fx.hide();
+      p.director.hideAllEffects();
       for (const o of culled) o.frustumCulled = true;
       this.clear();
     }
@@ -276,15 +286,19 @@ export class MatchRenderer3D {
 
   dispose(opts={}) {
     this.ticket = null;
+    this.seen.clear();
     const p = this.p;
     if (p) {
       cancelAnimationFrame(this.raf);
       this.observer.disconnect();
       window.removeEventListener('resize',this.resize);
       this.clear();
+      p.director.releaseLazyProps?.();
+      p.rigs.releaseDynamicAssets?.();
+      // Drop references to the last frame's disposed props while the pool is idle.
+      p.renderer.renderLists.dispose();
       p.renderer.domElement.remove();
       p.speedlines.canvas.remove();
-      this.seen.clear();
       this.prevSnap = this.snap = this.p = p.owner = this.players = this.carrier = this.ftShooter = null;
     }
     if (opts?.hard && _pool && !_pool.owner) _pool.destroy();
@@ -767,8 +781,10 @@ export class MatchRenderer3D {
     return out;
   }
 
-  projectSimToScreen(x,y=0,z=0) {
-    return this.p?this.project(world(this.venue,x,y,z,B),{}):{visible:false};
+  projectSimToScreen(x,y=0,z=0,out={}) {
+    if (this.p) return this.project(world(this.venue,x,y,z,B),out);
+    out.visible = false;
+    return out;
   }
 
   getBallScreenPos() {

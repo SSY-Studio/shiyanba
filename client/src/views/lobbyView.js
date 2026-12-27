@@ -5,7 +5,7 @@
 import { api } from '../api/client.js';
 import { escapeHtml, normalizeTeam, triggerComicCutin, triggerComicPop } from './coreHelpers.js';
 
-function mountParallaxStage({ wordmarkEl, heroEl, propEl, heroTilt = -2.4 }) {
+export function mountParallaxStage({ wordmarkEl, heroEl, propEl, heroTilt = -2.4 }) {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let targetX = 0;
   let targetY = 0;
@@ -91,6 +91,9 @@ export function createLobbyView(root, ctx) {
       morale: 96,
     };
 
+    const onlineUser = ctx.getOnlineUser?.();
+    const clubName = onlineUser?.clubName || onlineUser?.club_name || ourTeam.nameCn;
+    const coachName = onlineUser?.coachName || onlineUser?.coach_name || ourTeam.coachName || '林战';
     const nextGame = state.nextGame || state.next_game || null;
     const oppId =
       nextGame?.opponent?.id ||
@@ -120,15 +123,15 @@ export function createLobbyView(root, ctx) {
 
     root.innerHTML = `
       <nav class="mode-chooser" aria-label="选择模式">
-        <button data-mode="career"><span>生涯模式 <b>CAREER</b></span><small>固定 5 核起步 · 经营球队 · 交易补强</small></button>
-        <button data-mode="classic"><span>经典对战 <b>CLASSIC</b></span><small>24 人全开放 · 猜拳先手 · 8 秒 1-1 选秀 · 10v10 名单 5v5 决战</small></button>
+        <button data-mode="career"><span>生涯模式 <b>CAREER</b></span><small>单人 AI 经营 · 交易补强 · 支持 1×/2×/4× 倍速</small></button>
+        <button data-mode="classic"><span>联机对战 <b>ONLINE</b></span><small>邀请码注册 · 真人联机 PvP · 离线 AI 友谊赛 · 积分排行榜</small></button>
       </nav>
       <div class="lobby-stage">
         <!-- Left Sticky 5-Layer 2.5D Poster Stage -->
         <div class="lobby-poster-zone">
           <div id="lobby-layer-wordmark" class="stage-layer-wordmark">
             <h1 class="extruded-wordmark hero-wordmark-en">COURT<br />BOSS</h1>
-            <div class="hero-wordmark-cn">王牌教头 · LNSY 校园赛季指挥台</div>
+            <div class="hero-wordmark-cn">${escapeHtml(clubName)} · 主教练 ${escapeHtml(coachName)} 指挥台</div>
           </div>
 
           <div class="lobby-issue-stamp">
@@ -138,7 +141,7 @@ export function createLobbyView(root, ctx) {
           </div>
 
           <div id="lobby-layer-hero" class="stage-layer-hero">
-            <img src="/assets/coach-hero.webp" fetchpriority="high" alt="赤焰飓风主教练 林战" />
+            <img src="/assets/coach-hero.webp" fetchpriority="high" alt="${escapeHtml(clubName)}主教练 ${escapeHtml(coachName)}" />
           </div>
 
           <div id="lobby-layer-prop" class="stage-layer-prop">
@@ -162,8 +165,8 @@ export function createLobbyView(root, ctx) {
             <div class="matchup-banner">
               <div class="team-pill home">
                 <span class="team-tag">HOME · 主场</span>
-                <strong>${escapeHtml(ourTeam.nameCn)}</strong>
-                <span class="team-rec">${ourTeam.wins}W - ${ourTeam.losses}L · #${ourRank}</span>
+                <strong>${escapeHtml(clubName)}</strong>
+                <span class="team-rec">主帅 ${escapeHtml(coachName)} · ${ourTeam.wins}W-${ourTeam.losses}L · #${ourRank}</span>
               </div>
               <div class="vs-diamond">VS</div>
               <div class="team-pill away">
@@ -213,8 +216,8 @@ export function createLobbyView(root, ctx) {
                 <div class="dock-row standings-row ${s.ours ? 'inverted' : s.rank <= 2 ? 'is-red' : ''}">
                   <span class="rank-num">#${s.rank}</span>
                   <div>
-                    <strong class="display" style="font-size:16.5px;">${escapeHtml(s.nameCn)}</strong>
-                    <span class="num" style="font-size:11px;opacity:.72;margin-left:6px;">${escapeHtml(s.nameEn)}</span>
+                    <strong class="display" style="font-size:16.5px;">${escapeHtml(s.ours ? clubName : s.nameCn)}</strong>
+                    <span class="num" style="font-size:11px;opacity:.72;margin-left:6px;">${s.ours ? `主帅 ${escapeHtml(coachName)}` : escapeHtml(s.nameEn)}</span>
                   </div>
                   <span class="num" style="text-align:right;">${s.wins}W-${s.losses}L</span>
                   <span class="streak-badge">${escapeHtml(s.streak)}</span>
@@ -248,7 +251,7 @@ export function createLobbyView(root, ctx) {
                           </div>`;
                       })
                       .join('')
-                  : `<div class="news-ticker-item"><strong style="color:var(--accent);">赛季揭幕！</strong> 主教练林战率赤焰飓风入驻 LNSY 校园球场，冲击冠军宝座。</div>`
+                  : `<div class="news-ticker-item"><strong style="color:var(--accent);">赛季揭幕！</strong> 主教练 ${escapeHtml(coachName)} 率 ${escapeHtml(clubName)} 入驻 LNSY 校园球场，冲击冠军宝座。</div>`
               }
             </div>
           </div>
@@ -264,7 +267,9 @@ export function createLobbyView(root, ctx) {
     });
 
     root.querySelector('[data-mode="career"]').onclick = () => ctx.openPrematch(oppTeam.id);
-    root.querySelector('[data-mode="classic"]').onclick = () => ctx.navigate('classic');
+    const online = root.querySelector('[data-mode="classic"]');
+    ctx.warmOnIntent(online, 'classic');
+    online.onclick = () => ctx.navigate('online');
     ctx.warmOnIntent(root.querySelector('#lobby-prematch-btn'), 'prematch');
     root.querySelector('#lobby-prematch-btn')?.addEventListener('click', () => {
       ctx.openPrematch(oppTeam.id);

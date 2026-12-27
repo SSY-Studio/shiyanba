@@ -4,14 +4,57 @@
 
 import { API_ENDPOINTS, WS_SERVER_EVENTS, WS_CLIENT_COMMANDS } from '@shared/protocol.js';
 
+export const ONLINE_TOKEN_KEY = 'court_boss_online_token';
+
+export function getOnlineToken() {
+  try {
+    return localStorage.getItem(ONLINE_TOKEN_KEY)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setOnlineToken(token) {
+  const value = String(token ?? '').trim();
+  try {
+    if (value) localStorage.setItem(ONLINE_TOKEN_KEY, value);
+    else localStorage.removeItem(ONLINE_TOKEN_KEY);
+  } catch {
+    if (value) throw new Error('浏览器无法保存登录信息，请允许本站使用本地存储。');
+  }
+}
+
+export function clearOnlineToken() {
+  setOnlineToken(null);
+}
+
+const ONLINE_ENDPOINTS = {
+  REGISTER: API_ENDPOINTS.ONLINE_REGISTER ?? '/api/online/register',
+  LOGIN: API_ENDPOINTS.ONLINE_LOGIN ?? '/api/online/login',
+  LOGOUT: API_ENDPOINTS.ONLINE_LOGOUT ?? '/api/online/logout',
+  ME: API_ENDPOINTS.ONLINE_ME ?? '/api/online/me',
+  CLUB_PRESET: API_ENDPOINTS.ONLINE_CLUB_PRESET ?? '/api/online/club/preset',
+  ADMIN_INVITES: API_ENDPOINTS.ONLINE_ADMIN_INVITES ?? '/api/online/admin/invites',
+  ADMIN_INVITES_GEN: API_ENDPOINTS.ONLINE_ADMIN_INVITES_GEN ?? '/api/online/admin/invites/generate',
+  LOBBY: API_ENDPOINTS.ONLINE_LOBBY ?? '/api/online/lobby',
+  CHALLENGE: API_ENDPOINTS.ONLINE_CHALLENGE ?? '/api/online/challenge',
+  CHALLENGE_RESPOND: API_ENDPOINTS.ONLINE_CHALLENGE_RESPOND ?? '/api/online/challenge/:challengeId/respond',
+  ROOMS: API_ENDPOINTS.ONLINE_ROOMS ?? '/api/online/rooms/:roomId',
+  ROOM_ACTION: API_ENDPOINTS.ONLINE_ROOM_ACTION ?? '/api/online/rooms/:roomId/action',
+  LEADERBOARD: API_ENDPOINTS.ONLINE_LEADERBOARD ?? '/api/online/leaderboard',
+  H2H: API_ENDPOINTS.ONLINE_H2H ?? '/api/online/h2h/:targetUserId',
+  NOTICES_READ: API_ENDPOINTS.ONLINE_NOTICES_READ ?? '/api/online/notices/read',
+};
+
 async function request(path, options = {}) {
-  const res = await fetch(path, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
+  const { headers: extraHeaders, ...restOptions } = options;
+  const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
+  if (String(path).startsWith('/api/online') &&
+      !Object.keys(headers).some((key) => key.toLowerCase() === 'authorization')) {
+    const token = getOnlineToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(path, { ...restOptions, headers });
 
   const text = await res.text();
   let data = null;
@@ -117,6 +160,28 @@ const primary = {
 
 export const api = {
   urls,
+  getOnlineToken,
+  setOnlineToken,
+  clearOnlineToken,
+  onlineRegister: ({ clubName, coachName, password, inviteCode }) =>
+    post(ONLINE_ENDPOINTS.REGISTER, { clubName, coachName, password, inviteCode }),
+  onlineLogin: (body) => post(ONLINE_ENDPOINTS.LOGIN, body),
+  onlineLogout: () => post(ONLINE_ENDPOINTS.LOGOUT, {}),
+  onlineMe: () => request(ONLINE_ENDPOINTS.ME),
+  onlineSavePreset: ({ coachName, tactics, wishIds }) =>
+    post(ONLINE_ENDPOINTS.CLUB_PRESET, { coachName, tactics, wishIds }),
+  onlineAdminInvites: () => request(ONLINE_ENDPOINTS.ADMIN_INVITES),
+  onlineAdminGenerateInvites: () => post(ONLINE_ENDPOINTS.ADMIN_INVITES_GEN, {}),
+  onlineLobby: () => request(ONLINE_ENDPOINTS.LOBBY),
+  onlineChallenge: (body) => post(ONLINE_ENDPOINTS.CHALLENGE, body),
+  onlineRespondChallenge: (challengeId, acceptOrBody) => post(
+    ONLINE_ENDPOINTS.CHALLENGE_RESPOND.replace(':challengeId', encodeURIComponent(challengeId)),
+    typeof acceptOrBody === 'object' ? acceptOrBody : { accept: Boolean(acceptOrBody) }),
+  onlineGetRoom: (roomId) => request(roomUrl(ONLINE_ENDPOINTS.ROOMS, roomId)),
+  onlineRoomAction: roomAction(ONLINE_ENDPOINTS.ROOM_ACTION),
+  onlineLeaderboard: () => request(ONLINE_ENDPOINTS.LEADERBOARD),
+  onlineH2H: (targetUserId) => request(ONLINE_ENDPOINTS.H2H.replace(':targetUserId', encodeURIComponent(targetUserId))),
+  onlineMarkNoticesRead: () => post(ONLINE_ENDPOINTS.NOTICES_READ, {}),
   getCached: (endpoint) => cache.get(endpoint)?.data,
   swr,
   async prefetchView(viewId) {
@@ -161,9 +226,73 @@ export const api = {
   },
 };
 
-export function connectMatchSocket(matchId, handlers = {}) {
+const onlineEvents = new Map([
+  ['lobby:update', 'onLobbyUpdate'],
+  ['challenge:incoming', 'onChallengeIncoming'],
+  ['challenge:resolved', 'onChallengeResolved'],
+  ['room:update', 'onRoomUpdate'],
+  ['room:match_start', 'onRoomMatchStart'],
+  ['notice:new', 'onNoticeNew'],
+]);
+
+export function connectOnlineSocket(handlers = {}, { token } = {}) {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${proto}//${window.location.host}/ws/match/${encodeURIComponent(matchId)}`;
+  let ws, timer;
+  let closed = false;
+  let delay = 1000;
+
+  function connect() {
+    const authToken = token ?? getOnlineToken();
+    ws = new WebSocket(`${proto}//${window.location.host}/ws/online?token=${encodeURIComponent(authToken)}`);
+    ws.addEventListener('open', () => {
+      delay = 1000;
+      handlers.onOpen?.();
+    });
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch (err) {
+        handlers.onError?.(err);
+        return;
+      }
+      const type = msg?.type ?? msg?.event;
+      if (!type || closed) return;
+      const payload = msg.payload ?? msg.data ?? msg;
+      try {
+        const handler = onlineEvents.get(type);
+        if (handler) handlers[handler]?.(payload);
+      } finally {
+        handlers.onEvent?.(type, payload);
+      }
+    });
+    ws.addEventListener('error', (err) => handlers.onError?.(err));
+    ws.addEventListener('close', (ev) => {
+      handlers.onClose?.(ev);
+      if (closed || [4001, 4003, 4401, 4403].includes(ev.code)) return;
+      timer = setTimeout(connect, delay);
+      delay = Math.min(8000, delay * 2);
+    });
+  }
+  connect();
+  return {
+    send(type, data = {}) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, ...data, payload: data }));
+    },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      ws.close();
+    },
+    get readyState() { return ws.readyState; },
+  };
+}
+
+export function connectMatchSocket(matchId, handlers = {}, { token } = {}) {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const authToken = token ?? getOnlineToken();
+  const url = `${proto}//${window.location.host}/ws/match/${encodeURIComponent(matchId)}` +
+    (authToken ? `?token=${encodeURIComponent(authToken)}` : '');
   const ws = new WebSocket(url);
   const queue = [];
   let recentUltimate;
@@ -250,6 +379,9 @@ export function connectMatchSocket(matchId, handlers = {}) {
     },
     callTimeout() {
       send(WS_CLIENT_COMMANDS.CALL_TIMEOUT, {});
+    },
+    resumeMatch() {
+      send(WS_CLIENT_COMMANDS.RESUME_MATCH ?? 'coach:resume', {});
     },
     substitute(outPlayerId, inPlayerId) {
       send(WS_CLIENT_COMMANDS.SUBSTITUTE, { outPlayerId, inPlayerId });

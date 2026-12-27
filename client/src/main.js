@@ -6,9 +6,10 @@ import './styles/tokens.css';
 import './styles/components.css';
 import './styles/views.css';
 
-import { api } from './api/client.js';
-import { createLobbyView } from './views/lobbyView.js';
-import { normalizeTeam, triggerComicCutin, triggerComicPop } from './views/coreHelpers.js';
+import { api, setOnlineToken, clearOnlineToken } from './api/client.js';
+import { courtSfx } from './audio/courtSoundEngine.js';
+import { createLobbyView, mountParallaxStage } from './views/lobbyView.js';
+import { escapeHtml, normalizeTeam, triggerComicCutin, triggerComicPop } from './views/coreHelpers.js';
 
 const loaders = {
   classic: () => import('./views/classicView.js'),
@@ -32,6 +33,7 @@ function load(id) {
 }
 
 function prefetch(id) {
+  if (document.body.classList.contains('is-auth-gated')) return;
   if (loaders[id]) load(id).catch(() => {});
   api.prefetchView(id).catch(() => {});
 }
@@ -59,6 +61,10 @@ const ROUTE_THEMES = {
   analytics: 'indigo',
   pass: 'amber',
 };
+
+function normalizeViewId(id) {
+  return id === 'online' ? 'classic' : id;
+}
 
 function mountGlobalDareModal(modalEl) {
   let fuseEl = modalEl.querySelector('#dare-fuse');
@@ -130,18 +136,27 @@ function mountGlobalDareModal(modalEl) {
 }
 
 function bootstrap() {
+  courtSfx.attachGlobalUiListeners();
   const navBtns = document.querySelectorAll('.nav-btn[data-view]');
   const panels = document.querySelectorAll('.view-panel[data-view]');
   const dayLabel = document.querySelector('#topbar-day-label');
   const recLabel = document.querySelector('#topbar-record-label');
   const liveCtaBtn = document.querySelector('#topbar-live-cta');
   const brandBtn = document.querySelector('#brand-home-btn');
+  const clubPill = document.querySelector('#topbar-club-pill');
 
   let inspectModal;
   const dareModal = mountGlobalDareModal(document.querySelector('#dare-modal'));
 
-  let currentView = 'lobby';
+  const authCover = document.querySelector('#auth-cover');
+  const userGroup = document.querySelector('#topbar-user-group');
+  const logoutBtn = document.querySelector('#topbar-logout-btn');
+  let authCoverActive = false;
+  let stopCoverParallax = null;
+  let appBooted = false;
+  let currentView = null;
   let leagueState = null;
+  let onlineUser = null;
   let navToken = 0;
   let activeToken = 0;
   let loadingView = false;
@@ -158,7 +173,195 @@ function bootstrap() {
     if (recLabel && nt) recLabel.textContent = `${nt.wins}W - ${nt.losses}L`;
   }
 
+  function syncClubPill(user) {
+    userGroup.hidden = clubPill.hidden = logoutBtn.hidden = !user;
+    if (!user) {
+      clubPill.replaceChildren();
+      clubPill.title = '前往联机对战大厅';
+      return;
+    }
+    const name = user.clubName ?? user.club_name ?? user.name ?? '俱乐部';
+    const coach = user.coachName ?? user.coach_name;
+    const isAdmin = Boolean(user.isAdmin ?? user.is_admin);
+    const pts = Number(user.points ?? 0);
+    const identity = `${isAdmin ? '★' : '●'} ${name}${coach ? ' · ' + coach : ''}`;
+    clubPill.title = `${identity} ${pts}PT · 前往联机对战大厅`;
+    clubPill.classList.toggle('is-admin', isAdmin);
+    clubPill.innerHTML = `<span><span class="pill-name">${escapeHtml(identity)}</span> <b>${pts}PT</b></span>`;
+  }
+
+  function openAuthCover(message = '', retry = false) {
+    document.body.classList.add('is-auth-gated');
+    document.body.dataset.theme = 'crimson';
+    authCoverActive = true;
+    authCover.innerHTML = `
+      <div class="cover-stage">
+        <div id="cover-layer-wordmark">
+          <h1 class="extruded-wordmark">燃篮主帅<span>COURT BOSS '96</span></h1>
+          <div class="cover-banner">LNSY 3D 校园篮球教练联机联赛</div>
+          <div class="cover-issue">INVITE ONLY <b>// S4 ONLINE</b></div>
+        </div>
+        <div id="cover-layer-hero"><img src="/assets/coach-hero.webp" fetchpriority="high" alt="燃篮主帅主教练"></div>
+        <div id="cover-layer-prop"><img src="/assets/prop-ball.webp" alt="赛璐璐篮球"></div>
+        <span class="sticker-tag">🔥 实名球队 · 真人实时 PvP · 离线 AI 守擂!!</span>
+      </div>
+      <section class="ink-dock auth-dock">
+        <h2>主帅通道 <span>CLUB ACCESS</span></h2>
+        <nav class="para-tabs" aria-label="球队账号">
+          <button type="button" class="para-tab" data-auth="login">球队登录</button>
+          <button type="button" class="para-tab" data-auth="register">邀请码注册</button>
+        </nav>
+        <form></form>
+      </section>`;
+    authCover.hidden = false;
+    window.scrollTo(0, 0);
+    stopCoverParallax?.();
+    stopCoverParallax = mountParallaxStage({
+      wordmarkEl: authCover.querySelector('#cover-layer-wordmark'),
+      heroEl: authCover.querySelector('#cover-layer-hero'),
+      propEl: authCover.querySelector('#cover-layer-prop'),
+      heroTilt: -2.4,
+    });
+
+    const tabs = authCover.querySelectorAll('[data-auth]');
+    const form = authCover.querySelector('form');
+    function showForm(mode) {
+      if (form.dataset.mode === mode) return;
+      const register = mode === 'register';
+      const name = form.elements.clubName?.value ?? '';
+      form.dataset.mode = mode;
+      for (const tab of tabs) {
+        const active = tab.dataset.auth === mode;
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-pressed', String(active));
+      }
+      form.innerHTML = `
+        ${register ? `
+          <label>球队名<input name="clubName" required minlength="2" maxlength="16" autocomplete="username" placeholder="起一个响亮的球队名 (2-16字)"></label>
+          <label>教练名<input name="coachName" required minlength="2" maxlength="16" autocomplete="nickname" placeholder="你的教练大名 (2-16字)"></label>
+          <label>密码<input type="password" name="password" required minlength="4" maxlength="40" autocomplete="new-password" placeholder="设置登录密码 (至少4位)"></label>
+          <label>邀请码<input name="inviteCode" required autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="输入管理员发放的邀请码 CB-XXXX-XXXX"></label>
+          <p>凭球馆管理员发放的邀请码建队注册；球队名与教练名将同步展示在全站球馆与实时战报中。</p>` : `
+          <label>球队名 / 教练名<input name="clubName" required autocomplete="username" placeholder="输入球队名或教练名，如 福黑会"></label>
+          <label>密码<input type="password" name="password" required autocomplete="current-password" placeholder="输入球队密码"></label>`}
+        <p class="auth-error" role="alert" hidden></p>
+        <button type="submit" class="btn-racing">${register ? '凭邀请码建队注册 →' : '登录球馆 →'}</button>`;
+      form.elements.clubName.value = name;
+    }
+    function showError(text) {
+      const strip = form.querySelector('.auth-error');
+      strip.textContent = text;
+      strip.hidden = !text;
+    }
+    function setBusy(busy) {
+      form.setAttribute('aria-busy', String(busy));
+      for (const button of authCover.querySelectorAll('button')) button.disabled = busy;
+    }
+    for (const tab of tabs) tab.onclick = () => showForm(tab.dataset.auth);
+    showForm('login');
+    showError(message);
+    if (retry) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn-ink-outline';
+      button.textContent = '重试恢复登录';
+      button.onclick = () => {
+        setBusy(true);
+        restoreSession();
+      };
+      form.append(button);
+    }
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (form.getAttribute('aria-busy') === 'true') return;
+      const { clubName: name, coachName, password, inviteCode } = form.elements;
+      const clubName = name.value.trim();
+      showError('');
+      setBusy(true);
+      try {
+        const res = form.dataset.mode === 'register'
+          ? await api.onlineRegister({ clubName, coachName: coachName.value.trim(), password: password.value,
+            inviteCode: inviteCode.value.trim().toUpperCase() })
+          : await api.onlineLogin({ clubName, password: password.value });
+        if (!res?.token || !res.user) throw new Error('登录信息不完整，请重试。');
+        setOnlineToken(res.token);
+        ctx.setOnlineUser(res.user);
+        courtSfx.uiBig();
+        unlockApp();
+        triggerComicPop('欢迎执教 ' + res.user.clubName + '！');
+      } catch (error) {
+        showError(error instanceof TypeError ? '无法连接球馆，请检查网络后重试。' : error.message);
+      } finally {
+        setBusy(false);
+      }
+    };
+  }
+
+  function unlockApp() {
+    if (appBooted || !ctx.getOnlineUser()) return;
+    stopCoverParallax?.();
+    stopCoverParallax = null;
+    authCover.hidden = true;
+    authCover.replaceChildren();
+    authCoverActive = false;
+    appBooted = true;
+    document.body.classList.remove('is-auth-gated');
+    routeFromHash();
+    if (location.hash !== '#lobby') ctx.refreshLeagueState().catch(() => {});
+  }
+
+  async function restoreSession() {
+    if (!api.getOnlineToken()) return openAuthCover();
+    try {
+      if (await ctx.refreshOnlineUser()) return unlockApp();
+      openAuthCover('登录已失效，请重新登录。');
+    } catch {
+      openAuthCover('无法连接球馆，请重试或重新登录。', true);
+    }
+  }
+
   const ctx = {
+    getOnlineUser: () => onlineUser,
+    setOnlineUser(next) {
+      onlineUser = next || null;
+      syncClubPill(onlineUser);
+    },
+    logoutOnline(message = '') {
+      api.onlineLogout().catch(() => {});
+      clearOnlineToken();
+      // Retire pending navigation, data callbacks and the current room before relocking.
+      activeToken = ++navToken;
+      loadingView = false;
+      views[currentView]?.unmount?.();
+      currentView = null;
+      courtSfx.setScene('auth');
+      inspectModal?.close();
+      dareModal.close();
+      ctx.setOnlineUser(null);
+      appBooted = false;
+      idleScheduled = false;
+      panels.forEach((panel) => panel.classList.remove('active'));
+      openAuthCover(message);
+    },
+    async refreshOnlineUser() {
+      const token = api.getOnlineToken();
+      if (!token) {
+        ctx.setOnlineUser(null);
+        return null;
+      }
+      try {
+        const res = await api.onlineMe();
+        if (token === api.getOnlineToken()) ctx.setOnlineUser(res?.user || null);
+        return onlineUser;
+      } catch (err) {
+        if (err.status !== 401 && err.status !== 403) throw err;
+        if (token === api.getOnlineToken()) {
+          clearOnlineToken();
+          ctx.setOnlineUser(null);
+        }
+        return null;
+      }
+    },
     getLeagueState: () => leagueState,
     setLeagueState(next) {
       leagueState = next;
@@ -220,6 +423,9 @@ function bootstrap() {
     exitLiveToLobby() {
       switchView('lobby');
     },
+    exitLiveToOnline() {
+      switchView('classic');
+    },
     exitLiveToAnalytics(matchId, isClassic = false) {
       switchView('analytics', isClassic ? { matchId, isClassic } : matchId);
     },
@@ -229,7 +435,9 @@ function bootstrap() {
     lobby: createLobbyView(document.querySelector('#view-lobby'), ctx),
   };
 
-  async function switchView(id, arg = null) {
+  async function switchView(rawId, arg = null) {
+    if (!appBooted || authCoverActive || !onlineUser) return;
+    const id = normalizeViewId(rawId);
     const token = ++navToken;
     try {
       if (!views[id]) {
@@ -242,12 +450,15 @@ function bootstrap() {
       loadingView = false;
       inspectModal?.close();
       views[currentView]?.unmount?.();
-      if (location.hash !== '#' + id) {
+      const targetHash = id === 'classic'
+        ? (rawId === 'classic' && location.hash === '#classic' ? '#classic' : '#online') : '#' + id;
+      if (location.hash !== targetHash) {
         const method = currentView === 'live' || !location.hash ? 'replaceState' : 'pushState';
-        history[method](null, '', '#' + id);
+        history[method](null, '', targetHash);
       }
       activeToken = token;
       currentView = id;
+      courtSfx.setScene(id);
       navBtns.forEach((btn) => {
         const active = btn.dataset.view === id;
         btn.classList.toggle('active', active);
@@ -278,6 +489,9 @@ function bootstrap() {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
   warmOnIntent(liveCtaBtn, 'prematch');
+  warmOnIntent(clubPill, 'classic');
+  clubPill.addEventListener('click', () => switchView('online'));
+  logoutBtn.addEventListener('click', () => ctx.logoutOnline());
 
   brandBtn?.addEventListener('click', () => switchView('lobby'));
   brandBtn?.addEventListener('keydown', (e) => {
@@ -299,13 +513,15 @@ function bootstrap() {
   });
 
   function routeFromHash() {
-    const id = location.hash.slice(1);
+    const raw = location.hash.slice(1);
+    const id = normalizeViewId(raw);
     // An unqualified live URL has no running match to attach to.
     switchView(id !== 'live' && Object.hasOwn(ROUTE_THEMES, id) ? id : 'lobby');
   }
-  window.addEventListener('hashchange', routeFromHash);
-  routeFromHash();
-  if (location.hash !== '#lobby') ctx.refreshLeagueState().catch(() => {});
+  window.addEventListener('hashchange', () => {
+    if (!authCoverActive && ctx.getOnlineUser()) routeFromHash();
+  });
+  restoreSession();
 }
 
 document.addEventListener('DOMContentLoaded', bootstrap);

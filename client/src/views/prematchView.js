@@ -11,6 +11,7 @@ import {
   DEFENSIVE_SCHEMES,
   INTENSITY_LEVELS,
   LNSY_VENUES,
+  getUltimateForPlayer,
 } from '@shared/basketball-constants.js';
 import { api, nextOpponent } from '../api/client.js';
 import {
@@ -20,10 +21,40 @@ import {
   PLAY_DIAGRAMS,
   renderHalfCourtSVG,
   renderJerseyCrestSVG,
-  renderUltimateKind,
-  renderStarterUltimates,
   triggerComicPop,
 } from './helpers.js';
+
+// Older snapshots and catalogs may predate the v7 trigger metadata.
+const AUTO_ONLY = new Set(['s01', 's02', 's04', 's08', 's13', 's17', 's19', 's24',
+  'ult_role_pg', 'ult_role_sg', 'ult_role_sf', 'ult_role_pf', 'ult_role_c']);
+const DEFENSE_ONLY = new Set(['s01', 's06', 's09', 's23', 'ult_role_c']);
+
+function resolveUltimate(player) {
+  const ult = getUltimateForPlayer(player);
+  const key = ult.playerId ?? ult.id;
+  const triggerMode = player.ultTriggerMode ?? ult.triggerMode ??
+    (AUTO_ONLY.has(key) ? 'auto_only' : 'manual_or_auto');
+  const sideScope = player.ultSideScope ?? ult.sideScope ??
+    (key === 's21' ? 'both' : DEFENSE_ONLY.has(key) ? 'defense' : 'offense');
+  return { ult, triggerMode, sideScope };
+}
+
+function ultimateBadges(player) {
+  const { triggerMode, sideScope } = resolveUltimate(player);
+  const scope = sideScope === 'both' ? '攻防双端' : sideScope === 'defense' ? '防守' : '进攻';
+  return `<span class="pm-ult-badges"><b>${triggerMode === 'auto_only' ? '仅自动' : '手动+自动'}</b>
+    <b class="pm-scope-${escapeHtml(sideScope)}">${scope}</b></span>`;
+}
+
+function renderStarterUltimates(starters) {
+  return `<div class="starter-ult-list">${starters.map((p) => `
+    <div class="starter-ult-row">
+      <span class="starter-ult-who"><span class="num">#${escapeHtml(p.num)}</span> ${escapeHtml(p.nameCn)}</span>
+      <span class="starter-ult-skill">⚡ ${escapeHtml(p.ultName)}</span>
+      ${ultimateBadges(p)}
+      <span class="starter-ult-trigger">判定：${escapeHtml(p.ultTrigger)}</span>
+    </div>`).join('')}</div>`;
+}
 
 function shadeHex(hex, factor = 0.72) {
   const m = String(hex || '#1b56e0').match(/^#?([0-9a-f]{6})$/i);
@@ -98,10 +129,11 @@ export function createPrematchView(root, ctx) {
   }
 
   function getHomeTeam() {
+    const me = ctx.getOnlineUser?.();
     const state = ctx.getLeagueState();
     const uid = state?.userTeamId || 'crimson_flame';
     const teams = (state?.teams || []).map(normalizeTeam);
-    return (
+    const home = (
       teams.find((t) => t.id === uid) ||
       normalizeTeam(rosterData?.team) || {
         id: uid,
@@ -112,6 +144,7 @@ export function createPrematchView(root, ctx) {
         losses: 10,
       }
     );
+    return me?.clubName ? { ...home, nameCn: me.clubName, coachName: me.coachName, nameEn: '' } : home;
   }
 
   function loadScout(id) {
@@ -132,6 +165,7 @@ export function createPrematchView(root, ctx) {
     const state = ctx.getLeagueState();
     const userTeamId = state?.userTeamId || 'crimson_flame';
     const home = getHomeTeam();
+    const homeMeta = home.nameEn || (home.coachName && `主帅 ${home.coachName}`);
     const away = getOpponentTeam();
     const rivalTeams = (state?.teams || []).map(normalizeTeam).filter((t) => t.id !== userTeamId);
     const awayRoster = (scoutData?.roster || scoutData?.starters || []).slice(0, 5).map(normalizePlayer);
@@ -148,6 +182,7 @@ export function createPrematchView(root, ctx) {
     const clashTag = (player, label) => player?.ultName ? `
       <div class="duel-ult-tag">
         <span>⚡ ${label}：${escapeHtml(player.ultName)}</span>
+        ${ultimateBadges(player)}
         <span>${escapeHtml(player.ultTrigger)}</span>
       </div>` : '';
     const awayC1 = shadeHex(away.primaryColor, 0.72);
@@ -164,7 +199,7 @@ export function createPrematchView(root, ctx) {
         <div class="duel-side-content left">
           <div class="duel-team-kicker">HOME · 主场坐镇</div>
           <h1 class="duel-team-title">${escapeHtml(home.nameCn)}</h1>
-          <div class="duel-team-meta">${home.wins}W - ${home.losses}L · ${escapeHtml(home.nameEn)}</div>
+          <div class="duel-team-meta">${home.wins}W - ${home.losses}L${homeMeta ? ' · ' + escapeHtml(homeMeta) : ''}</div>
           ${clashTag(homeAce, '主队王牌大招')}
         </div>
 
@@ -452,7 +487,8 @@ export function createPrematchView(root, ctx) {
                         <span class="num" style="font-size:18px;color:var(--red);text-align:right;">${p.ovr}</span>
                         <span class="scout-mood-dot" title="今日状态: ${escapeHtml(p.mood)}">${moodChar(p.mood)}</span>
                         <div class="scout-ult-line">
-                          <span>${renderUltimateKind(p.ultKind, true)} ⚡ ${escapeHtml(p.ultName)}</span>
+                          <span>⚡ ${escapeHtml(p.ultName)}</span>
+                          ${ultimateBadges(p)}
                           <span>判定：${escapeHtml(p.ultTrigger)}</span>
                         </div>
                       </div>`
@@ -466,7 +502,8 @@ export function createPrematchView(root, ctx) {
             keyThreats.length || awayAce
               ? `<div style="background:var(--paper-bright);border:2.5px solid var(--ink);padding:8px 10px;margin-bottom:12px;font-size:12.5px;">
                   <strong class="display" style="color:var(--red);font-size:15px;display:block;margin-bottom:3px;">⚠ 重点盯防警告</strong>
-                  ${awayAce ? `<div class="scout-ace-alert">#${escapeHtml(awayAce.num)} ${escapeHtml(awayAce.nameCn)} · ⚡ ${escapeHtml(awayAce.ultName)}<br/>判定：${escapeHtml(awayAce.ultTrigger)}</div>` : ''}
+                  ${awayAce ? `<div class="scout-ace-alert">#${escapeHtml(awayAce.num)} ${escapeHtml(awayAce.nameCn)} · ⚡ ${escapeHtml(awayAce.ultName)}
+                    ${ultimateBadges(awayAce)}<br/>判定：${escapeHtml(awayAce.ultTrigger)}</div>` : ''}
                   ${keyThreats.map((th) => `<div>• ${escapeHtml(typeof th === 'string' ? th : th.text || th.desc || th.name)}</div>`).join('')}
                 </div>`
               : ''

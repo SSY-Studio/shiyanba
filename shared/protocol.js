@@ -25,6 +25,23 @@ export const API_ENDPOINTS = {
   CLASSIC_LINEUP: '/api/classic/rooms/:roomId/lineup',          // POST { starterIds, offensePlay?, defenseScheme?, intensity?, venueId?, plateMode? }
   CLASSIC_START_MATCH: '/api/classic/rooms/:roomId/start-match',// POST {} -> { matchId, initialSnapshot }
 
+  // Online clubs, matchmaking and live rooms
+  ONLINE_REGISTER: '/api/online/register',
+  ONLINE_LOGIN: '/api/online/login',
+  ONLINE_LOGOUT: '/api/online/logout',
+  ONLINE_ME: '/api/online/me',
+  ONLINE_CLUB_PRESET: '/api/online/club/preset',
+  ONLINE_ADMIN_INVITES: '/api/online/admin/invites',
+  ONLINE_ADMIN_INVITES_GEN: '/api/online/admin/invites/generate',
+  ONLINE_LOBBY: '/api/online/lobby',
+  ONLINE_CHALLENGE: '/api/online/challenge',
+  ONLINE_CHALLENGE_RESPOND: '/api/online/challenge/:challengeId/respond',
+  ONLINE_ROOMS: '/api/online/rooms/:roomId',
+  ONLINE_ROOM_ACTION: '/api/online/rooms/:roomId/action',
+  ONLINE_LEADERBOARD: '/api/online/leaderboard',
+  ONLINE_H2H: '/api/online/h2h/:targetUserId',
+  ONLINE_NOTICES_READ: '/api/online/notices/read',
+
   // Roster & Tactics
   ROSTER_GET: '/api/roster',                      // GET -> { team, starters, bench, tactics, salarySummary }
   ROSTER_LINEUP: '/api/roster/lineup',            // POST { starterIds: [pg,sg,sf,pf,c] } -> updated roster
@@ -48,6 +65,10 @@ export const API_ENDPOINTS = {
 
 // WebSocket URL: ws://<host>/ws/match/:matchId
 // match:snapshot runs at 15 Hz. Positions and velocities use metres and seconds.
+// The game clock runs at 4× during live play. Physics and free throws use real 15 Hz ticks.
+// Snapshots include isOnline, allowSpeedControl, matchMode (career, ai_classic, online_pvp
+// or online_friendly) and onlineMeta (object or null). RESUME_MATCH restores the last live
+// speed, or 1× when speed control is locked. Commands act on the sending coach's side.
 // playContext includes phase (PLAY_PHASES), stepLabel, offensePlay, defenseScheme, passCount,
 // screenActive (screenerId, screenerName, x, z, targetId, hit) and passLane (fromId, toId,
 // fromX, fromZ, toX, toZ, active). Both overlays are nullable.
@@ -81,7 +102,9 @@ export const API_ENDPOINTS = {
 // advanced, leadChanges, ties, recentShots (last 24) and tacticalEdge.
 // publicPlayer (including both benches) adds ultId, ultName, ultEn, ultTrigger, ultKind,
 // ultTheme, ultArt, ultReady, awakened (hot > 0), hot, visualProfileId, heightCm, weightKg.
-// A player recovering from a fall has ultReady=false. Free throws also block the coach command.
+// ultTriggerMode is auto_only or manual_or_auto. ultSideScope is offense, defense or both.
+// ultReady mirrors ultManualAllowed. ultBlockReason is a localized reason or null.
+// Manual commands require an eligible player on court with at least awakenCost (60) energy.
 // snapshot().activeUltimate is a copy of the current match:ultimate payload or null.
 // match:ultimate is paired with match:cutin. Automatic results lock at release and settle
 // at the rim, except a live desert_camel interception which settles immediately.
@@ -109,10 +132,11 @@ export const WS_SERVER_EVENTS = {
 // Client -> Server coach command types:
 export const WS_CLIENT_COMMANDS = {
   SET_SPEED: 'coach:speed',         // { speed: 0 | 1 | 2 | 4 } (0 = paused)
+  RESUME_MATCH: 'coach:resume',     // {} -> resume after a timeout or speed 0
   SET_TACTICS: 'coach:tactics',     // { offensePlay?, defenseScheme?, intensity? }
   CALL_TIMEOUT: 'coach:timeout',    // {} -> pauses clock, restores stamina + triggers coach huddle / dare
   SUBSTITUTE: 'coach:sub',          // { outPlayerId, inPlayerId }
-  TRIGGER_SKILL: 'coach:skill',     // { playerId? } -> 75 energy, immediate ultimate and three awakened shots
+  TRIGGER_SKILL: 'coach:skill',     // { playerId? } -> 60 energy, immediate ultimate and three awakened shots
   ULTIMATE_DONE: 'coach:ult_done',  // { ultEventId? } -> release matching cinema pause, ignore stale IDs
   RESOLVE_DARE: 'coach:dare',       // { dareId, accept: boolean }
   SIM_TO_END: 'coach:sim_end',      // {} -> fast-forwards remaining possessions immediately and emits FINAL

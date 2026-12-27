@@ -38,7 +38,7 @@ function when(g, player, ult) {
       if (!inside && zone !== 'mid') return;
       if (p.screenHit) return '借掩护甩开领防人';
       if (p.fast) return '转换快攻中持球加速';
-      if (star && p.contestDist <= 2.5) return '贴身防守下变向突破';
+      if (star && (p.contestDist <= 3.2 || inside)) return inside ? '突破杀入禁区终结' : '贴身防守下变向突破';
       return;
     case 'deep_three_arrow':
       if (!p.three) return;
@@ -49,21 +49,20 @@ function when(g, player, ult) {
     case 'tomahawk_slam':
       if (p.dunk) return '冲向篮圈，起跳扣篮';
       if (zone === 'rim' || p.fast) return p.fast ? '快攻抢在回防前出手' : '空切直抵篮下';
+      if (star && zone === 'paint') return '强势冲筐终结';
       return;
     case 'putback_quake':
       if (p.oreb) return '前场篮板，二次起跳';
-      if (star && inside && (tight || p.attack.some(a => a.misses > 0))) {
-        return tight ? '比分紧咬，内线强攻' : '队友投失后冲抢篮下';
-      }
+      if (star && inside) return tight ? '比分紧咬，内线强攻' : '篮下卡位强起终结';
       return;
     case 'desert_camel':
-      if (player.side !== g.possession && (inside || p.fast || distance(player, p.shooter) <= 5.5)) {
+      if (player.side !== g.possession && (inside || p.fast || distance(player, p.shooter) <= 6.2)) {
         return p.fast ? '对手快攻反击，沙漠骆驼拦截！' : '对手近筐强攻，沙漠骆驼启动！';
       }
       return;
     case 'chasedown_fortress':
-      if (inside && (distance(player, p.shooter) <= 4.8 ||
-        Math.hypot(player.x - p.dir * COURT_SIM.hoopOffsetFromCenter, player.z) <= 3.2)) {
+      if (inside && (distance(player, p.shooter) <= 5.8 ||
+        Math.hypot(player.x - p.dir * COURT_SIM.hoopOffsetFromCenter, player.z) <= 4.0)) {
         return '对手近筐出手，协防封盖';
       }
       return;
@@ -74,14 +73,15 @@ function when(g, player, ult) {
       return;
     case 'stepback_dagger':
       if (!p.three && zone !== 'mid') return;
-      if (p.contestDist <= 2.6) return '迎着贴防后撤跳投';
+      if (p.contestDist <= 3.2) return '迎着贴防后撤跳投';
       if (p.offense === 'five_out') return '五外拉开，后撤出手';
+      if (star && p.three) return '外线干拔三分出手';
       return;
     case 'iso_bulldoze':
       if (p.three) return;
       if (p.offense === 'iso_clutch') return '强侧拉开，王牌单打';
-      if (p.contestDist <= 2.2) return '顶住贴防，强攻出手';
-      if (g.quarter >= 3) return '下半场王牌接管进攻';
+      if (p.contestDist <= 2.8) return '顶住贴防，强攻出手';
+      if (g.quarter >= 2 || inside) return '强硬单打接管进攻';
   }
 }
 
@@ -91,7 +91,7 @@ function canTrigger(g) {
 }
 
 function triggerPace(g) {
-  return g.ultCount < 2 ? (g.quarter >= 3 ? 2 : 1) : g.ultCount < 4 ? 0.7 : 0.24;
+  return g.ultCount < 4 ? 1.25 : g.ultCount < 8 ? 0.90 : 0.60;
 }
 
 export function evaluateLiveDefensiveUltimate(g) {
@@ -104,8 +104,8 @@ export function evaluateLiveDefensiveUltimate(g) {
   for (const d of p.defense) {
     if (d.stamina < 25 || d.knockdownTicks || d.getUpTicks) continue;
     const ult = getUltimateForPlayer(d);
-    if (ult.archetype !== 'desert_camel' || (!p.fast && distance(d, carrier) > 7)) continue;
-    if (g.ultRand() < 0.065 * triggerPace(g)) {
+    if (ult.archetype !== 'desert_camel' || (!p.fast && distance(d, carrier) > 8)) continue;
+    if (g.ultRand() < 0.18 * triggerPace(g)) {
       return resolveUltimate(g, d, ult, {
         source: 'auto', triggerReason: p.fast ? '对手快攻反击，沙漠骆驼拦截！' : '对手持球强攻，沙漠骆驼启动！',
       });
@@ -124,14 +124,15 @@ export function evaluateAutoUltimate(g) {
   for (const player of candidates) {
     if (player.stamina < 25 || player.knockdownTicks || player.getUpTicks) continue;
     const ult = getUltimateForPlayer(player);
-    if ((ult.kind === 'guard') !== (player.side !== g.possession)) continue;
+    const defending = player.side !== g.possession;
+    if (ult.sideScope === 'offense' && defending) continue;
+    if (ult.sideScope === 'defense' && !defending) continue;
     const triggerReason = when(g, player, ult);
     if (!triggerReason) continue;
-    // Keep the first two highlights likely even in a slow game, then taper
-    // repeat appearances without forcing a trigger in an ineligible possession.
-    let weight = (ult.playerId ? 0.05 : 0.022) * triggerPace(g);
+    const base = !ult.playerId ? 0.09 : ult.triggerMode === 'auto_only' ? 0.19 : 0.15;
+    let weight = base * triggerPace(g);
     if (ult.playerId && ult.archetype === 'deep_three_arrow' && (p.openCatch || g.quarter >= 4 ||
-      Math.abs(g.score.home - g.score.away) <= 6)) weight *= 1.4;
+      Math.abs(g.score.home - g.score.away) <= 6)) weight *= 1.25;
     if (g.ultRand() < weight) {
       return resolveUltimate(g, player, ult, { source: 'auto', triggerReason });
     }
@@ -227,17 +228,37 @@ function momentum(g, player, amount) {
   g.momentum = clamp(g.momentum + sign(player.side) * amount, -100, 100);
 }
 
-export function resolveUltimate(g, player, ult, { source, triggerReason }) {
+export function evaluateManualUltimateState(g, player, ult = getUltimateForPlayer(player)) {
+  const inFreeThrow = Boolean(g.play?.freeThrow || g.play?.pendingFreeThrow);
+  const onCourt = player.slot < 5 && !player.fouledOut;
+  let blockReason = null;
+  if (ult.triggerMode === 'auto_only') blockReason = '仅自动触发';
+  else if (inFreeThrow) blockReason = '罚球中不可用';
+  else if (player.knockdownTicks || player.getUpTicks) blockReason = '倒地恢复中';
+  else if (ult.sideScope === 'offense' && player.side !== g.possession) blockReason = '仅进攻回合可用';
+  else if (ult.sideScope === 'defense' && player.side === g.possession) blockReason = '仅防守回合可用';
+  else if (player.energy < rules.awakenCost) blockReason = '能量不足';
+  return {
+    ultTriggerMode: ult.triggerMode, ultSideScope: ult.sideScope,
+    ultManualAllowed: onCourt && blockReason === null, ultBlockReason: blockReason,
+  };
+}
+
+export function resolveUltimate(g, player, ult, { source, triggerReason, actorSide = 'home' }) {
+  const side = actorSide === 'away' ? 'away' : 'home';
   const p = g.play;
   if (p.freeThrow || p.pendingFreeThrow) fail('罚球期间无法发动王牌觉醒');
   const manual = source === 'coach_awaken';
-  const camel = ult.archetype === 'desert_camel';
+  const camel = ult?.archetype === 'desert_camel';
   if (!manual && (!canTrigger(g) || (!p.released && !camel))) return;
   if (manual) {
-    if (!g.lineups.home.includes(player) || player.fouledOut || player.energy < rules.awakenCost) {
-      fail('王牌觉醒需要场上球员积累至少 75 点能量');
-    }
-    if (player.knockdownTicks || player.getUpTicks) fail('球员起身后才能发动王牌觉醒');
+    const requirement = `王牌觉醒需要场上球员积累至少 ${rules.awakenCost} 点能量`;
+    if (!player || !ult || !g.lineups[side].includes(player) || player.fouledOut) fail(requirement);
+    const { ultBlockReason } = evaluateManualUltimateState(g, player, ult);
+    if (ultBlockReason === '仅自动触发') fail('该技能仅支持自动触发');
+    if (ultBlockReason === '倒地恢复中') fail('球员起身后才能发动王牌觉醒');
+    if (ultBlockReason === '能量不足') fail(requirement);
+    if (ultBlockReason) fail(ultBlockReason);
     if (camel && p.released && (player.side === g.possession || p.pendingUltimate || p.carom)) {
       fail('当前投篮或篮板争抢结束后才能发动沙漠骆驼');
     }
@@ -316,7 +337,7 @@ export function resolveUltimate(g, player, ult, { source, triggerReason }) {
     player.stl++;
     target.tov++;
     recoil(g, player, target, 'body_bump');
-    g.nextPossession(player.side, { offTov: true, fast: true, outlet: player, awakening: true });
+    g.nextPossession(player.side, { offTov: true, fast: true, outlet: player, awakening: true, awakenedPlayer: player });
   } else if (success && action === 'boxout') {
     player.boxoutWins++;
     recoil(g, player, target, 'boxout');
@@ -368,7 +389,9 @@ function settleCamel(g, pending, target) {
   }
   g.log('skill', side, `${player.nameCn} · ${pending.skillName} · ${pending.outcomeHeadline}`,
     pending.outcomeDetail, player, pending.statTag);
-  if (success) g.nextPossession(other(side), { inbound: true, awakening: manual });
+  if (success) g.nextPossession(other(side), {
+    inbound: true, awakening: manual, camelStop: true, awakenedPlayer: manual ? player : null,
+  });
 }
 
 export function applyUltimateShotOutcome(g) {
@@ -389,12 +412,21 @@ export function applyUltimateShotOutcome(g) {
   g.settleShot({ made: defending ? !success : success, blocked: defending && success, foul: andOne }, pending);
 }
 
-export function triggerCoachAwaken(g, playerId) {
+export function triggerCoachAwaken(g, playerId, actorSide = 'home') {
+  const side = actorSide === 'away' ? 'away' : 'home';
   if (g.play.freeThrow || g.play.pendingFreeThrow) fail('罚球期间无法发动王牌觉醒');
-  const player = playerId == null
-    ? g.lineups.home.reduce((best, a) => a.knockdownTicks || a.getUpTicks || best?.energy >= a.energy ? best : a, null)
-    : g.lineups.home.find(a => a.id === playerId);
-  return resolveUltimate(g, player, getUltimateForPlayer(player), {
-    source: 'coach_awaken', triggerReason: '教练指令 · 王牌觉醒',
+  const lineup = g.lineups[side];
+  let player;
+  if (playerId == null) {
+    const standing = lineup.filter(a => !a.knockdownTicks && !a.getUpTicks && !a.fouledOut)
+      .sort((a, b) => b.energy - a.energy);
+    player = standing.find(a => evaluateManualUltimateState(g, a).ultManualAllowed)
+      ?? standing.find(a => getUltimateForPlayer(a).triggerMode === 'manual_or_auto')
+      ?? standing[0];
+  } else {
+    player = lineup.find(a => a.id === playerId);
+  }
+  return resolveUltimate(g, player, player ? getUltimateForPlayer(player) : null, {
+    source: 'coach_awaken', triggerReason: '教练指令 · 王牌觉醒', actorSide: side,
   });
 }
